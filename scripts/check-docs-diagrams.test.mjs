@@ -57,6 +57,13 @@ test("reports a fence inside a blockquote", () => {
   assert.deepEqual(findMermaidFences("> ```md\n> ```mermaid\n> ```\n"), []);
 });
 
+test("a quoted fence shown inside a code block does not close it", () => {
+  const text = "```md\n> ```\n```\n```mermaid\nA\n```\n";
+  assert.deepEqual(findMermaidFences(text), [4]);
+  const quoted = "> ```md\n> > ```\n> ```\n> ```mermaid\n> A\n> ```\n";
+  assert.deepEqual(findMermaidFences(quoted), [4]);
+});
+
 test("reports an indented fence in a list item", () => {
   const text = "1. Step\n\n   ```mermaid\n   A-->B\n   ```\n";
   assert.deepEqual(findMermaidFences(text), [3]);
@@ -135,6 +142,15 @@ test("the CLI exits 2 when --root has no folder", () => {
   const run = spawnSync(process.execPath, [script, "--root"], { encoding: "utf8" });
   assert.equal(run.status, 2);
   assert.match(run.stderr, /--root needs a folder/);
+});
+
+test("the CLI exits 2 when the --root folder does not exist", () => {
+  const missing = path.join(os.tmpdir(), "docs-diagrams-missing-" + process.pid);
+  const run = spawnSync(process.execPath, [script, "--root", missing], {
+    encoding: "utf8",
+  });
+  assert.equal(run.status, 2);
+  assert.match(run.stderr, /--root folder not found/);
 });
 
 test("the CLI exits 0 on the current tree", () => {

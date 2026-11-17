@@ -11,7 +11,8 @@
  *   node scripts/check-docs-diagrams.mjs                # npm run website:diagrams:check
  *   node scripts/check-docs-diagrams.mjs --root <dir>   # scan another tree (tests)
  *
- * Exit codes: 0 = no mermaid fence, 1 = at least one found (each as path:line).
+ * Exit codes: 0 = no mermaid fence, 1 = at least one found (each as path:line),
+ *             2 = bad usage (--root without a folder, or a folder that does not exist).
  */
 import fs from "node:fs";
 import path from "node:path";
@@ -35,6 +36,8 @@ const SKIP_DIRS = new Set(["node_modules", "build", ".docusaurus"]);
  * example a mermaid example shown inside a longer fence) are not reported.
  * Leading indentation is allowed, so fences in list items are found too,
  * and blockquote markers (`>`) are removed first, so quoted fences count.
+ * Inside an open block only as many markers as the opening fence had are
+ * removed, so a quoted fence shown as text inside a code block does not close it.
  *
  * On purpose the check reports more than CommonMark would render as a fence:
  * a fence indented four or more spaces outside a list (an indented code block
@@ -48,10 +51,13 @@ const SKIP_DIRS = new Set(["node_modules", "build", ".docusaurus"]);
 export function findMermaidFences(text) {
   const lines = text.split(/\r?\n/);
   const hits = [];
-  /** @type {{ char: string, length: number } | null} */
+  /** @type {{ char: string, length: number, depth: number } | null} */
   let open = null;
   for (let i = 0; i < lines.length; i += 1) {
-    const line = lines[i].replace(/^(\s*>)+/, "");
+    const { line, depth } = stripQuoteMarkers(
+      lines[i],
+      open ? open.depth : Infinity,
+    );
     const match = /^\s*(`{3,}|~{3,})(.*)$/.exec(line);
     if (!match) continue;
     const fence = match[1];
@@ -68,11 +74,31 @@ export function findMermaidFences(text) {
     }
     // A backtick fence's info string may not contain a backtick (inline code).
     if (fence[0] === "`" && rest.includes("`")) continue;
-    open = { char: fence[0], length: fence.length };
+    open = { char: fence[0], length: fence.length, depth };
     const lang = rest.trim().split(/[\s{]/)[0].toLowerCase();
     if (lang === "mermaid") hits.push(i + 1);
   }
   return hits;
+}
+
+/**
+ * Remove leading blockquote markers (`>`, with optional spaces) from a line.
+ *
+ * @param {string} line One line of Markdown.
+ * @param {number} max Most markers to remove (Infinity = all).
+ * @returns {{ line: string, depth: number }} The rest of the line and how many
+ *   markers were removed.
+ */
+function stripQuoteMarkers(line, max) {
+  let rest = line;
+  let depth = 0;
+  while (depth < max) {
+    const match = /^\s*>/.exec(rest);
+    if (!match) break;
+    rest = rest.slice(match[0].length);
+    depth += 1;
+  }
+  return { line: rest, depth };
 }
 
 /**
@@ -145,6 +171,10 @@ function main(args) {
       return 2;
     }
     root = path.resolve(args[rootIndex + 1]);
+    if (!fs.existsSync(root) || !fs.statSync(root).isDirectory()) {
+      console.error(`docs diagrams check: --root folder not found: ${root}`);
+      return 2;
+    }
   }
   const found = scanDocsSite(root);
   if (found.length === 0) {
