@@ -6,9 +6,10 @@
     "sync-changelog": "node ../scripts/sync-changelog.mjs",
     "check-changelog": "node ../scripts/sync-changelog.mjs --check",
     "sync-docs": "node ../adapters/website/generate.mjs",
+    "check-diagrams": "node ../scripts/check-docs-diagrams.mjs",
     "prestart": "npm run sync-changelog && npm run sync-docs",
     "start": "docusaurus start",
-    "prebuild": "npm run sync-changelog && npm run sync-docs",
+    "prebuild": "npm run sync-changelog && npm run sync-docs && npm run check-diagrams",
     "build": "docusaurus build",
     "serve": "docusaurus serve",
     "clear": "docusaurus clear"

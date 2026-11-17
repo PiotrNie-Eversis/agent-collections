@@ -15,6 +15,8 @@ Consumer install / upgrade entry for **Agent Collections**.
 | `pi-load-check.mjs` | Pi load check: installs the framework for Pi into a temp project and fails when Pi does not load a generated prompt, skill or extension, or reports a `.pi/mcp.json` config error (`npm run pi:load-check`; details in [`adapters/pi/README.md`](../adapters/pi/README.md) "Load check") |
 | `pi-load-check.test.mjs` | Tests for the Pi load check (`node --test scripts/pi-load-check.test.mjs`; integration tests need `pi` on PATH) |
 | `sync-changelog.mjs` | Writes `website/src/pages/changelog.md` from `CHANGELOG.md` (`npm run website:changelog:sync`; `--check` = `npm run website:changelog:check`) |
+| `check-docs-diagrams.mjs` | Fails when a `.md`/`.mdx` file under `website/docs`, `website/blog` or `website/src` has a ```` ```mermaid ```` code fence (every docs site diagram uses Pele); prints `path:line` and how to use `PeleDiagram` (`npm run website:diagrams:check`; also run by the site build; `--root <dir>` scans another tree) |
+| `check-docs-diagrams.test.mjs` | Tests for the docs diagrams check (`node --test scripts/check-docs-diagrams.test.mjs`) |
 | `validate-spec-artifacts.mjs` | Checks that a `*.research.md` or `*.plan.md` follows the framework template (`node scripts/validate-spec-artifacts.mjs <file>...`; also run by the Claude Code spec artifact hook) |
 | `validate-spec-artifacts.test.mjs` | Tests for the spec artifact validator |
 
