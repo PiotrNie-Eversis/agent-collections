@@ -202,8 +202,9 @@ ok "renames across groups rejected both ways (old and new path listed); renames 
 echo "Case 9c: pre-commit hook skips the mixed check while a merge is in progress, but not the master block"
 # A merge commit's diff against the first parent can mix core and work-only
 # paths that were committed separately on the merged branch.
-# The master step proves the hook skips that check for a merge (MERGE_HEAD)
-# only after the master|main block, so work-only paths still fail on master.
+# The master step proves the hook skips the mixed check for a merge
+# (MERGE_HEAD) only after the master|main block, so work-only paths
+# still fail on master.
 g switch -q develop
 g switch -q -c merge-nc
 echo "nc" > merge-nc.txt && g add merge-nc.txt && g commit -q -m "core on merge-nc" || fail "core commit on merge-nc"
