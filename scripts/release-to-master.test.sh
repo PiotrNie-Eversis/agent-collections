@@ -143,7 +143,7 @@ grep -q "ALLOW_MIXED_COMMIT=1" <<< "$err" || fail "mixed message should mention 
 g restore --staged docs/specs/proj-4/a.md
 g commit -q -m "core only" || fail "hook should allow a core-only commit on develop"
 g add docs/specs/proj-4/a.md
-g commit -q -m "docs(proj-4)" || fail "hook should allow a work-only-only commit on develop"
+g commit -q -m "docs(proj-4)" || fail "hook should allow a work-only commit on develop"
 echo "specs readme v2" > docs/specs/README.md && echo "a2" > adapters/x/a.md
 g add docs/specs/README.md adapters/x/a.md
 g commit -q -m "readme + core" || fail "hook should treat docs/specs/README.md as core"
@@ -178,7 +178,7 @@ grep -qx "  adapters/r/r.md" <<< "$err" || fail "rename message should list the 
 grep -qx "  docs/specs/proj-7/r.md" <<< "$err" || fail "rename message should list the new work-only path"
 g reset -q --hard
 mkdir -p docs/specs/proj-7 && echo "s7" > docs/specs/proj-7/s.md && g add docs/specs/proj-7/s.md
-g commit -q -m "docs(proj-7)" || fail "hook should allow a work-only-only commit"
+g commit -q -m "docs(proj-7)" || fail "hook should allow a work-only commit"
 g mv docs/specs/proj-7/s.md adapters/r/s.md
 if g -c diff.renames=true commit -q -m "move spec into core" 2>/dev/null; then
   fail "hook should reject a rename from a work-only path into core"
