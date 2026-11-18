@@ -199,10 +199,19 @@ g reset -q --hard && rm -rf docs/specs/proj-9
 [[ -z "$(git status --porcelain --untracked-files=no)" ]] || fail "Case 9b should leave no tracked changes"
 ok "renames across groups rejected both ways (old and new path listed); renames within a group pass; master block covers renames"
 
-echo "Case 9c: pre-commit hook skips the mixed check when finishing a conflicted merge"
+echo "Case 9c: pre-commit hook skips the mixed check while a merge is in progress, but not the master block"
 # A merge commit's diff against the first parent can mix core and work-only
 # paths that were committed separately on the merged branch.
 g switch -q develop
+g switch -q -c merge-nc
+echo "nc" > merge-nc.txt && g add merge-nc.txt && g commit -q -m "core on merge-nc" || fail "core commit on merge-nc"
+mkdir -p docs/specs/proj-11 && echo "s11" > docs/specs/proj-11/a.md && g add docs/specs/proj-11/a.md
+g commit -q -m "docs(proj-11)" || fail "work-only commit on merge-nc"
+g switch -q develop
+g merge -q --no-ff --no-commit merge-nc >/dev/null 2>&1 || fail "merge --no-commit without a conflict should stop before committing"
+git rev-parse -q --verify MERGE_HEAD >/dev/null || fail "--no-commit merge should be in progress"
+err="$(g commit -q --no-edit 2>&1 >/dev/null)" || fail "finishing a --no-commit merge should pass the hook: ${err}"
+[[ "$(git log -1 --format=%P | wc -w | tr -d ' ')" == "2" ]] || fail "--no-commit merge should produce a merge commit"
 echo "base" > merge-core.txt && g add merge-core.txt
 g commit -q -m "merge base" || fail "hook should allow a core-only commit"
 g switch -q -c merge-src
@@ -217,9 +226,21 @@ git rev-parse -q --verify MERGE_HEAD >/dev/null || fail "merge should be in prog
 echo "resolved" > merge-core.txt && g add merge-core.txt
 err="$(g commit -q --no-edit 2>&1 >/dev/null)" || fail "finishing a conflicted merge should pass the hook: ${err}"
 [[ "$(git log -1 --format=%P | wc -w | tr -d ' ')" == "2" ]] || fail "conflicted merge should produce a merge commit"
-[[ -z "$(git status --porcelain --untracked-files=no)" ]] || fail "Case 9c should leave no tracked changes"
 g switch -q master
-ok "finishing a conflicted merge with git commit is not rejected as mixed"
+g switch -q -c merge-to-master
+mkdir -p docs/specs/proj-12 && echo "s12" > docs/specs/proj-12/a.md && g add docs/specs/proj-12/a.md
+g commit -q -m "docs(proj-12)" || fail "work-only commit on merge-to-master"
+g switch -q master
+m="$(git rev-parse master)"
+g merge -q --no-ff --no-commit merge-to-master >/dev/null 2>&1 || fail "merge --no-commit on master should stop before committing"
+git rev-parse -q --verify MERGE_HEAD >/dev/null || fail "merge on master should be in progress"
+err="$(g commit -q --no-edit 2>&1 >/dev/null)" && fail "hook should block work-only paths on master during a merge"
+grep -q "work-only paths cannot be committed on 'master'" <<< "$err" || fail "master merge message should name the master block: ${err}"
+g merge --abort
+git rev-parse -q --verify MERGE_HEAD >/dev/null && fail "merge --abort should end the merge on master"
+[[ "$(git rev-parse master)" == "$m" ]] || fail "blocked merge moved master"
+[[ -z "$(git status --porcelain --untracked-files=no)" ]] || fail "Case 9c should leave no tracked changes"
+ok "finishing a merge (--no-commit or conflicted) is not rejected as mixed off master; the master block still applies during a merge"
 
 # --- Copy mode (default) ------------------------------------------------------
 # A fresh repository: master gets a first snapshot (the base), then develop
