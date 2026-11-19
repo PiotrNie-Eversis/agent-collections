@@ -13,6 +13,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.0] — 2026-11-19
+
 ### Migration
 
 - **MCP server image on Node 24 (AC-170)** — an `eversis-collections` image you already built still runs Node 20, because the installer skips the build when the image exists. First update the framework itself (`git pull` in the framework checkout, or update the submodule or vendored copy), then rebuild the image once: `setup-agent-collections.sh --upgrade --sync --build-mcp` (or `docker compose build eversis-collections` next to the framework's `docker-compose.yml`). A rebuild from an old framework copy builds Node 20 again. Docker must be running.
