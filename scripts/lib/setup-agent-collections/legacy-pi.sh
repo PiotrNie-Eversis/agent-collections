@@ -7,9 +7,13 @@
 # The installer cannot tell that tree from "Pi was deselected", so a plain
 # --upgrade / --sync would prune part of it and leave the rest stale, and the
 # old generator would later revert the upgrade. Two read-only checks run right
-# after load_selection_or_fail, before any write:
+# after snapshot_pi_deselect_inputs (and after load_selection_or_fail when a
+# record is loaded), before any write:
 #   1. check_pi_hand_port_or_stop — stops (exit 1) the one ambiguous case and
-#      prints both explicit ways forward.
+#      prints both explicit ways forward. It runs on every run without
+#      --agents, not only --upgrade / --sync: a first install or a --sync
+#      without a record would otherwise default to cursor and prune the same
+#      files.
 #   2. report_legacy_pi_generator — warn-only report in up to two groups: the
 #      legacy generator files and package.json scripts to remove (only when
 #      they exist), and the legacy-marked .pi/ files with what the run does to
@@ -109,42 +113,135 @@ _pi_hand_port_found_lines() {
   printf '%s%s' "$skills" "$others"
 }
 
-# The stop case: --upgrade / --sync without an explicit --agents, pi not selected, and a
+# Prints the state of install-selection.json when load_selection_or_fail did
+# not load it, for the hand-ported Pi stop: "none" (no file, or node is
+# missing), "invalid" (not JSON, a required field missing, or agents /
+# mcpServers not arrays — the same checks as load_selection_or_fail, so a
+# record that a pasted --sync would reject is never called valid) or
+# "valid <agents-csv>". The list keeps only known agent ids: a pasted
+# --agents with an unknown id would die in _validate_agents. Never fails, so
+# a node error under set -e cannot skip the stop.
+_pi_unloaded_record_state() {
+  local sel_file="${TARGET_DIR}/.agent-collections/install-selection.json"
+  if [[ ! -f "$sel_file" ]] || ! command -v node >/dev/null 2>&1; then
+    printf 'none'
+    return 0
+  fi
+  local out=""
+  out="$(node -e '
+    let j;
+    try { j = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")); } catch { console.log("invalid"); process.exit(0); }
+    const required = ["frameworkVersion","agents","mcpServers","domainProfile","vendorMode","linkMode"];
+    if (!j || typeof j !== "object") { console.log("invalid"); process.exit(0); }
+    for (const k of required) { if (j[k] === undefined || j[k] === null) { console.log("invalid"); process.exit(0); } }
+    if (!Array.isArray(j.agents) || !Array.isArray(j.mcpServers)) { console.log("invalid"); process.exit(0); }
+    const known = ["cursor","claude","opencode","pi"];
+    console.log("valid " + j.agents.map((a) => String(a).trim()).filter((a) => known.includes(a)).join(","));
+  ' "$sel_file" 2>/dev/null)" || out="invalid"
+  [[ -n "$out" ]] || out="invalid"
+  printf '%s' "$out"
+}
+
+# Prints the agents (comma-separated, never empty, never pi) the hand-ported
+# Pi stop names in its two commands. $1 is the record state from
+# _pi_unloaded_record_state; it is ignored when load_selection_or_fail loaded
+# the record (SELECTION_FROM_RECORD=true), because SELECTED_AGENTS then holds
+# the recorded agents. A valid record that was not loaded gives its agents
+# without pi: the pasted command reads the record with --sync, and an explicit
+# --agents turns on agent pruning, so naming only cursor would remove the
+# other recorded agents. Anything else falls back to cursor, the default the
+# run would have used.
+_pi_hand_port_stop_agents() {
+  local state="${1:-none}" current=""
+  if [[ "${SELECTION_FROM_RECORD:-false}" == "true" ]]; then
+    current="${SELECTED_AGENTS:-}"
+  else
+    case "$state" in
+      valid\ *) current="$(_agents_without_pi "${state#valid }")" ;;
+    esac
+  fi
+  printf '%s' "${current:-cursor}"
+}
+
+# The stop case: a run without an explicit --agents, pi not selected, and a
 # hand-ported .pi/ on disk. The record alone cannot say whether the person
 # dropped Pi or never installed it through the framework, and either guess
 # loses work (prune a working hand port, or silently rewrite ~30 files). So
 # stop before run_vendor_setup and anything else writes, and name both
 # commands with the agents this run would have used. An explicit --agents is a
 # choice the person made and keeps today's behaviour (migrate or deselect).
+# The stop is not limited to --upgrade / --sync: a first install, a --sync
+# without a record and a plain re-run would default to cursor (or start the
+# wizard on a TTY) and prune the same files. setup-agent-collections.sh calls
+# it before resolve_agents_selection, so the wizard never starts either.
 # Both commands start with the installer path from _installer_command, so they
 # work when pasted in the project root: project-relative when the installer is
 # inside the project, "$AGENT_COLLECTIONS_HOME/…" when that names this
 # framework, else the quoted absolute path. "Found" lists the skill entries
 # first (_pi_hand_port_found_lines).
+# The commands depend on where the selection came from:
+#   - record loaded (SELECTION_FROM_RECORD=true): --upgrade --sync --agents …,
+#     the upgrade text unchanged;
+#   - no record, or a valid record that was not loaded: --sync
+#     --non-interactive --agents …, plus the --mcp-servers / --profile /
+#     --vendor / --link-mode the person typed (a --non-interactive run would
+#     otherwise replace them with the defaults). --upgrade is left out
+#     because it needs a record;
+#   - an invalid record on disk: the same without --sync, because --sync
+#     would read the record and die; the run writes a new record.
 # No stop when the record already says the person dropped Pi
-# (RECORDED_PI_DESELECTED, read by load_selection_or_fail): that is the answer
-# the stop would ask for, so the run keeps Pi out and run_pi_stage leaves the
-# hand port in place. A record without that field (never deselected, or written
-# by an older installer) keeps the stop.
+# (RECORDED_PI_DESELECTED, read by load_selection_or_fail or by
+# snapshot_pi_deselect_inputs): that is the answer the stop would ask for, so
+# the run keeps Pi out and run_pi_stage leaves the hand port in place. A record
+# without that field (never deselected, or written by an older installer) keeps
+# the stop. No stop either when a record that was not loaded lists pi in
+# "agents" (RECORDED_PI_SELECTED): the framework installed Pi there, and the
+# run behaves as before this check existed. Both recorded answers count only
+# for a record that load_selection_or_fail accepts; an invalid one says
+# nothing, so the stop stays.
 check_pi_hand_port_or_stop() {
-  [[ "${ARG_UPGRADE:-false}" == "true" ]] || [[ "${ARG_SYNC:-false}" == "true" ]] || return 0
   [[ -z "${ARG_AGENTS:-}" ]] || return 0
   case ",${SELECTED_AGENTS:-}," in
     *,pi,*) return 0 ;;
   esac
-  if [[ "${RECORDED_PI_DESELECTED:-false}" == "true" ]]; then
-    return 0
-  fi
   [[ -d "${TARGET_DIR}/.pi" ]] || return 0
 
   local evidence=""
   evidence="$(_legacy_pi_marked_files; _pi_unmarked_framework_shaped)"
   [[ -n "$evidence" ]] || return 0
 
-  # Same fallback as the rest of the installer: an empty selection means cursor.
-  local current="${SELECTED_AGENTS:-cursor}"
+  local from_record="false" state="none"
+  if [[ "${SELECTION_FROM_RECORD:-false}" == "true" ]]; then
+    from_record="true"
+  else
+    state="$(_pi_unloaded_record_state)" || state="invalid"
+  fi
+  if [[ "$from_record" == "true" ]] || [[ "$state" == valid* ]]; then
+    if [[ "${RECORDED_PI_DESELECTED:-false}" == "true" ]]; then
+      return 0
+    fi
+    if [[ "$from_record" != "true" ]] && [[ "${RECORDED_PI_SELECTED:-false}" == "true" ]]; then
+      return 0
+    fi
+  fi
+
+  local current
+  current="$(_pi_hand_port_stop_agents "$state")"
   local installer
   installer="$(_installer_command)"
+  # Upgrade wording and flags when the record was loaded; the other variants
+  # are described above the function.
+  local run_phrase="An upgrade without --agents" run_flags="--upgrade --sync" typed="" record_note=""
+  if [[ "$from_record" != "true" ]]; then
+    run_phrase="A run without --agents"
+    run_flags="--sync --non-interactive"
+    typed="$(_typed_mcp_profile_flags)$(_typed_vendor_link_flags "${ARG_VENDOR:-}")"
+    if [[ "$state" == "invalid" ]]; then
+      run_flags="--non-interactive"
+      record_note="
+  .agent-collections/install-selection.json is not a valid record; both commands below write a new one."
+    fi
+  fi
   local shown="" count=0 line
   while IFS= read -r line; do
     [[ -n "$line" ]] || continue
@@ -160,21 +257,22 @@ check_pi_hand_port_or_stop() {
   fi
 
   die "Stopped before any change: .pi/ holds a Pi setup the framework did not generate, and pi is not in the selection (${current}).
-  Found:${shown}
-  An upgrade without --agents would remove part of it and leave the rest stale. Choose one and re-run:
+  Found:${shown}${record_note}
+  ${run_phrase} would remove part of it and leave the rest stale. Choose one and re-run:
     Migrate to the framework Pi adapter (the Pi generator copies each hand-made file it replaces to *.pre-agent-collections.bak;
     .pi/skills/eversis-* entries that match the installer's recorded copy are replaced without a backup; the other entries
     that are not identical framework copies are copied to .pi/pre-agent-collections-backup/skills/, then replaced by the
     framework skills mirror):
-      ${installer} --upgrade --sync --agents ${current},pi
+      ${installer} ${run_flags} --agents ${current},pi${typed}
     Keep Pi out of the framework (removes framework Pi files and every .pi/skills/eversis-* entry — entries that match the
     installer's recorded copy are removed without a backup; the other entries that are not identical framework copies are
     copied to .pi/pre-agent-collections-backup/skills/ first; other hand-made files stay):
-      ${installer} --upgrade --sync --agents ${current}"
+      ${installer} ${run_flags} --agents ${current}${typed}"
 }
 
-# Read-only snapshot for decide_pi_deselect, taken in setup-agent-collections.sh
-# right after the upgrade block and before report_legacy_pi_generator,
+# Read-only snapshot for decide_pi_deselect and check_pi_hand_port_or_stop,
+# taken in setup-agent-collections.sh right after the upgrade block and before
+# check_pi_hand_port_or_stop, report_legacy_pi_generator,
 # run_vendor_setup and every other step that writes under TARGET_DIR. It must
 # run before the first write because the evidence it looks for is what the Pi
 # deselect prune (run_pi_stage) removes later in the same run; read after that,
@@ -191,9 +289,14 @@ check_pi_hand_port_or_stop() {
 # sets RECORDED_PI_DESELECTED from the file when load_selection_or_fail did not
 # run (SELECTION_FROM_RECORD is not "true"). A missing, unreadable or invalid
 # record counts as listing nothing.
+# In that same case it sets RECORDED_PI_SELECTED from "agents": the
+# hand-ported Pi stop, which now runs without a loaded record too, skips a
+# project whose record says the framework installed Pi. With a loaded record
+# it stays false, because pi is then already in SELECTED_AGENTS.
 snapshot_pi_deselect_inputs() {
   PI_CONTENT_AT_START="false"
   RECORDED_PI_DESELECTED="${RECORDED_PI_DESELECTED:-false}"
+  RECORDED_PI_SELECTED="${RECORDED_PI_SELECTED:-false}"
   local sel_file="${TARGET_DIR}/.agent-collections/install-selection.json"
   local listed="" agents_pi="false" deselected_pi="false"
   if [[ -f "$sel_file" ]] && command -v node >/dev/null 2>&1; then
@@ -210,6 +313,7 @@ snapshot_pi_deselect_inputs() {
   fi
   if [[ "${SELECTION_FROM_RECORD:-false}" != "true" ]]; then
     RECORDED_PI_DESELECTED="$deselected_pi"
+    RECORDED_PI_SELECTED="$agents_pi"
   fi
 
   if [[ "$agents_pi" == "true" ]] || [[ "$deselected_pi" == "true" ]]; then
@@ -222,7 +326,7 @@ snapshot_pi_deselect_inputs() {
       PI_CONTENT_AT_START="true"
     fi
   fi
-  export PI_CONTENT_AT_START RECORDED_PI_DESELECTED
+  export PI_CONTENT_AT_START RECORDED_PI_DESELECTED RECORDED_PI_SELECTED
 }
 
 # Sets PI_DESELECTED (what write_install_selection records as

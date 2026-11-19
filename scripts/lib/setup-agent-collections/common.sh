@@ -98,12 +98,31 @@ _typed_vendor_link_flags() {
   printf '%s' "$out"
 }
 
+# Prints the --mcp-servers / --profile flags the person typed, each with a
+# leading space and with spaces stripped, in that order; prints nothing when
+# neither was typed. One source for every printed command that repeats the
+# typed selection flags (the "Recovery:" hint on the record path and the
+# hand-ported Pi stop without a loaded record), so the two cannot drift: a
+# command run with --non-interactive that drops a typed value would replace it
+# with the default.
+_typed_mcp_profile_flags() {
+  local out=""
+  if [[ -n "${ARG_MCP_SERVERS:-}" ]]; then
+    out=" --mcp-servers=${ARG_MCP_SERVERS// /}"
+  fi
+  if [[ -n "${ARG_PROFILE:-}" ]]; then
+    out="${out} --profile=${ARG_PROFILE// /}"
+  fi
+  printf '%s' "$out"
+}
+
 # Prints the re-run command of the "Recovery:" hint. What the command must
 # carry depends on where this run's selection came from, so there are two
 # rules:
 #   - The run reused install-selection.json (SELECTION_FROM_RECORD=true, set
 #     by load_selection_or_fail): --upgrade --sync --non-interactive plus only
-#     the selection flags the person typed. The record supplies the rest.
+#     the selection flags the person typed (--mcp-servers / --profile through
+#     _typed_mcp_profile_flags). The record supplies the rest.
 #     Printing resolved values would be harmful: an explicit --mcp-servers
 #     turns off MCP preserve mode (existing entries rewritten, hand-added
 #     catalog servers pruned) and an explicit --agents turns on agent pruning.
@@ -133,12 +152,7 @@ _print_recovery_command() {
     if [[ -n "$agents" ]]; then
       flags="${flags} --agents=${agents// /}"
     fi
-    if [[ -n "${ARG_MCP_SERVERS:-}" ]]; then
-      flags="${flags} --mcp-servers=${ARG_MCP_SERVERS// /}"
-    fi
-    if [[ -n "${ARG_PROFILE:-}" ]]; then
-      flags="${flags} --profile=${ARG_PROFILE// /}"
-    fi
+    flags="${flags}$(_typed_mcp_profile_flags)"
     echo "  ${installer} --upgrade --sync --non-interactive${flags}${extra}"
     return 0
   fi

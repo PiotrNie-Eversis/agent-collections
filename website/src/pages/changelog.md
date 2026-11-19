@@ -23,6 +23,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Migration
 
+- **Hand-ported Pi setups stop a first install too (AC-157)** — a run without `--agents` now stops with exit 1 before writing anything when `.pi/` holds a Pi setup the framework did not generate, not only `--upgrade` / `--sync`: a first install (also `--non-interactive`, and in an interactive terminal before the agent wizard), a `--sync` without a record and a plain re-run. No stop when the record on disk lists `pi` or records a Pi deselect. Without a loaded record the message names `--sync --non-interactive --agents <current>,pi` (migrate) and `--sync --non-interactive --agents <current>` (keep Pi out), with the `--mcp-servers`, `--profile`, `--vendor` and `--link-mode` you typed; with an invalid record on disk, without `--sync`. CI jobs that install such a project need one explicit `--agents`.
 - **Skill `/` menu flag: the old spelling is no longer read (AC-175)** — rename `user-invokable` to `user-invocable` in your own `SKILL.md` files; a skill with only the old key now shows in the `/` menu. Read `userInvocable` from `eversis_skills_list`. `eversis_skills_validate` now fails on the old key with an error that names the rename, also without `--strict`.
 
 ### Removed

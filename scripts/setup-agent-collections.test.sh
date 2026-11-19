@@ -1210,6 +1210,203 @@ grep -qxF '    .pi/skills/eversis-hand-notes' <<< "$_vend_found" \
 grep -qxF '    … and 1 more' "$VEND_HAND_STOP_LOG" \
   || { echo "FAIL: (h3) Found list lost its '… and N more' line"; cat "$VEND_HAND_STOP_LOG"; exit 1; }
 
+# (h6) hand-ported .pi/ on a run without --agents and without a loaded
+# record: a first install (--non-interactive, or stdout not a TTY), a --sync
+# without a record, a plain re-run with a record on disk and an invalid record
+# all stop before any write, like the upgrade does. The commands drop
+# --upgrade (it needs a record), add --non-interactive and repeat the typed
+# --mcp-servers / --profile / --link-mode. An explicit --agents keeps today's
+# behaviour; a record on disk that lists pi does not stop.
+
+# Writes the hand port of (h) into $1/.pi/ (legacy-marked files, a skill
+# entry without a marker, a skill with no framework counterpart, a regular
+# file under a mirror name).
+_write_pi_hand_port() {
+  local dir="$1"
+  mkdir -p "${dir}/.pi/prompts" "${dir}/.pi/skills/eversis-fine-handoff" \
+    "${dir}/.pi/skills/eversis-code-reviewer"
+  printf '%s\n# hand-ported always-on prompt\n' "$LEGACY_PI_MARKER_LINE" > "${dir}/.pi/APPEND_SYSTEM.md"
+  printf '%s\n# hand-ported implement command\n' "$LEGACY_PI_MARKER_LINE" > "${dir}/.pi/prompts/eversis-implement.md"
+  printf -- '---\nname: eversis-fine-handoff\n---\nhand-ported copy, no marker\n' > "${dir}/.pi/skills/eversis-fine-handoff/SKILL.md"
+  printf -- '---\nname: eversis-code-reviewer\n---\n%s\nhand-ported reviewer\n' "$LEGACY_PI_MARKER_LINE" \
+    > "${dir}/.pi/skills/eversis-code-reviewer/SKILL.md"
+  echo 'hand-ported notes file' > "${dir}/.pi/skills/eversis-notes.md"
+}
+
+# _h6_run <log> <target> <installer args…>: runs the installer outside the
+# project with AGENT_COLLECTIONS_HOME removed (the printed installer path is
+# then the quoted absolute path, see (h)) and stdin closed; sets _rc.
+_h6_run() {
+  local log="$1" target="$2"
+  shift 2
+  _rc=0
+  env -u AGENT_COLLECTIONS_HOME bash "${ROOT}/scripts/setup-agent-collections.sh" \
+    --collections-home "$ROOT" \
+    --target "$target" \
+    "$@" < /dev/null > "$log" 2>&1 || _rc=$?
+}
+
+# _h6_assert_stop <label> <log> <target> <checksum before> <flags before --agents> <agents> <typed flags>:
+# exit 1, the run wording, both exact commands and no change under the target.
+_h6_assert_stop() {
+  local label="$1" log="$2" target="$3" before="$4" run_flags="$5" agents="$6" typed="$7"
+  [[ "$_rc" -eq 1 ]] || { echo "FAIL: ${label}: exited ${_rc}, expected 1"; cat "$log"; exit 1; }
+  grep -qF 'Stopped before any change' "$log" \
+    || { echo "FAIL: ${label}: no hand-ported Pi stop"; cat "$log"; exit 1; }
+  grep -qF 'A run without --agents would remove part of it' "$log" \
+    || { echo "FAIL: ${label}: stop does not use the run wording"; cat "$log"; exit 1; }
+  grep -qF 'An upgrade without --agents' "$log" \
+    && { echo "FAIL: ${label}: stop uses the upgrade wording"; cat "$log"; exit 1; }
+  local _cmd_agents
+  for _cmd_agents in "${agents},pi" "${agents}"; do
+    grep -qxF "      bash \"${ROOT}/scripts/setup-agent-collections.sh\" ${run_flags} --agents ${_cmd_agents}${typed}" "$log" \
+      || { echo "FAIL: ${label}: missing command '${run_flags} --agents ${_cmd_agents}${typed}'"; cat "$log"; exit 1; }
+  done
+  [[ "$(_tree_checksum "$target")" == "$before" ]] \
+    || { echo "FAIL: ${label}: stopped run changed files under the target"; cat "$log"; exit 1; }
+}
+
+H6_TYPED=' --mcp-servers=eversis-collections --profile=frontend --link-mode=copy'
+
+# (h6a) first install, --non-interactive, typed MCP / profile / link mode.
+TARGET_H6="${TMP}/consumer-pi-hand-port-fresh"
+mkdir -p "$TARGET_H6"
+(cd "$TARGET_H6" && git init -q)
+_write_pi_hand_port "$TARGET_H6"
+H6_BEFORE="$(_tree_checksum "$TARGET_H6")"
+_h6_run "${TMP}/h6a.log" "$TARGET_H6" --non-interactive \
+  --mcp-servers=eversis-collections --profile=frontend --link-mode=copy
+_h6_assert_stop "(h6a) first install --non-interactive" "${TMP}/h6a.log" "$TARGET_H6" "$H6_BEFORE" \
+  "--sync --non-interactive" "cursor" "$H6_TYPED"
+[[ ! -e "${TARGET_H6}/.agent-collections" ]] \
+  || { echo "FAIL: (h6a) stopped first install created .agent-collections/"; exit 1; }
+
+# (h6b) first install without --non-interactive; stdout goes to the log, so
+# it is not a TTY. The stop comes before the agents are chosen, so the
+# default-agents line (and, on a TTY, the wizard) never shows.
+_h6_run "${TMP}/h6b.log" "$TARGET_H6"
+_h6_assert_stop "(h6b) first install, no TTY" "${TMP}/h6b.log" "$TARGET_H6" "$H6_BEFORE" \
+  "--sync --non-interactive" "cursor" ""
+grep -qF 'defaulting agents to cursor' "${TMP}/h6b.log" \
+  && { echo "FAIL: (h6b) agent selection started before the stop"; cat "${TMP}/h6b.log"; exit 1; }
+
+# (h6c) --sync without a record.
+_h6_run "${TMP}/h6c.log" "$TARGET_H6" --sync --non-interactive \
+  --mcp-servers=eversis-collections --profile=frontend --link-mode=copy
+_h6_assert_stop "(h6c) --sync without a record" "${TMP}/h6c.log" "$TARGET_H6" "$H6_BEFORE" \
+  "--sync --non-interactive" "cursor" "$H6_TYPED"
+
+# (h6d) full cycle on the new path. 1. The pasted keep-out command records the
+# Pi deselect and backs up the hand-made skill entries.
+_h6_run "${TMP}/h6d-keep.log" "$TARGET_H6" --sync --non-interactive --agents cursor \
+  --mcp-servers=eversis-collections --profile=frontend --link-mode=copy
+[[ "$_rc" -eq 0 ]] || { echo "FAIL: (h6d) pasted --agents cursor exited ${_rc}"; cat "${TMP}/h6d-keep.log"; exit 1; }
+_assert_selection_agents "$TARGET_H6" '["cursor"]' "(h6d) pasted --agents cursor"
+[[ "$(_selection_deselected "$TARGET_H6")" == '["pi"]' ]] \
+  || { echo "FAIL: (h6d) pasted --agents cursor did not record deselectedAgents [\"pi\"] (got $(_selection_deselected "$TARGET_H6"))"; cat "${TMP}/h6d-keep.log"; exit 1; }
+[[ -f "${TARGET_H6}/.pi/APPEND_SYSTEM.md" ]] \
+  || { echo "FAIL: (h6d) hand-made .pi/APPEND_SYSTEM.md removed"; exit 1; }
+[[ -e "${TARGET_H6}/.pi/pre-agent-collections-backup/skills/eversis-fine-handoff" ]] \
+  || { echo "FAIL: (h6d) no backup of the hand-made eversis-fine-handoff entry"; cat "${TMP}/h6d-keep.log"; exit 1; }
+# 2. A plain run without --agents neither stops nor touches the kept port.
+_h6_sums="$(cd "$TARGET_H6" && cksum .pi/APPEND_SYSTEM.md .pi/prompts/eversis-implement.md)"
+_h6_backups="$(cd "$TARGET_H6" && find .pi/pre-agent-collections-backup | LC_ALL=C sort)"
+_h6_run "${TMP}/h6d-plain.log" "$TARGET_H6" --non-interactive --link-mode=copy
+[[ "$_rc" -eq 0 ]] || { echo "FAIL: (h6d) plain run after the recorded deselect exited ${_rc}"; cat "${TMP}/h6d-plain.log"; exit 1; }
+grep -qF 'Stopped before any change' "${TMP}/h6d-plain.log" \
+  && { echo "FAIL: (h6d) plain run printed the stop"; cat "${TMP}/h6d-plain.log"; exit 1; }
+[[ "$(cd "$TARGET_H6" && cksum .pi/APPEND_SYSTEM.md .pi/prompts/eversis-implement.md)" == "$_h6_sums" ]] \
+  || { echo "FAIL: (h6d) plain run changed the kept hand-made .pi/ files"; exit 1; }
+[[ "$(cd "$TARGET_H6" && find .pi/pre-agent-collections-backup | LC_ALL=C sort)" == "$_h6_backups" ]] \
+  || { echo "FAIL: (h6d) plain run changed .pi/pre-agent-collections-backup/"; exit 1; }
+[[ "$(_selection_deselected "$TARGET_H6")" == '["pi"]' ]] \
+  || { echo "FAIL: (h6d) plain run lost deselectedAgents [\"pi\"]"; exit 1; }
+# 3. The reverse flag migrates and clears the record.
+_h6_run "${TMP}/h6d-migrate.log" "$TARGET_H6" --sync --non-interactive --agents cursor,pi
+[[ "$_rc" -eq 0 ]] || { echo "FAIL: (h6d) --agents cursor,pi exited ${_rc}"; cat "${TMP}/h6d-migrate.log"; exit 1; }
+_assert_pi_tree "$TARGET_H6" "(h6d) --agents cursor,pi"
+_assert_selection_agents "$TARGET_H6" '["cursor","pi"]' "(h6d) --agents cursor,pi"
+[[ "$(_selection_deselected "$TARGET_H6")" == "absent" ]] \
+  || { echo "FAIL: (h6d) --agents cursor,pi did not clear deselectedAgents"; exit 1; }
+
+# (h6e) the pasted migrate command on a first install.
+TARGET_H6E="${TMP}/consumer-pi-hand-port-fresh-migrate"
+mkdir -p "$TARGET_H6E"
+(cd "$TARGET_H6E" && git init -q)
+_write_pi_hand_port "$TARGET_H6E"
+_h6_run "${TMP}/h6e.log" "$TARGET_H6E" --sync --non-interactive --agents cursor,pi \
+  --mcp-servers=eversis-collections --profile=frontend --link-mode=copy
+[[ "$_rc" -eq 0 ]] || { echo "FAIL: (h6e) pasted --agents cursor,pi exited ${_rc}"; cat "${TMP}/h6e.log"; exit 1; }
+_assert_pi_tree "$TARGET_H6E" "(h6e) pasted --agents cursor,pi"
+_assert_selection_agents "$TARGET_H6E" '["cursor","pi"]' "(h6e) pasted --agents cursor,pi"
+
+# (h6f) plain re-run (no --sync) with a valid record on disk: the commands
+# name the recorded agents without pi, so the pasted --sync keeps claude.
+TARGET_H6F="${TMP}/consumer-pi-hand-port-rerun"
+mkdir -p "$TARGET_H6F"
+(cd "$TARGET_H6F" && git init -q)
+_h6_run "${TMP}/h6f-install.log" "$TARGET_H6F" --non-interactive --agents=cursor,claude \
+  --mcp-servers=eversis-collections --profile=frontend --link-mode=copy
+[[ "$_rc" -eq 0 ]] || { echo "FAIL: (h6f) cursor,claude install exited ${_rc}"; cat "${TMP}/h6f-install.log"; exit 1; }
+_write_pi_hand_port "$TARGET_H6F"
+H6F_BEFORE="$(_tree_checksum "$TARGET_H6F")"
+_h6_run "${TMP}/h6f.log" "$TARGET_H6F" --non-interactive
+_h6_assert_stop "(h6f) plain re-run with a record" "${TMP}/h6f.log" "$TARGET_H6F" "$H6F_BEFORE" \
+  "--sync --non-interactive" "cursor,claude" ""
+
+# (h6g) framework-generated Pi whose record was deleted: the run cannot tell
+# it from a hand port, so it stops too. This pins today's behaviour; a later
+# change that recognises framework-generated Pi without a record must update
+# this case.
+TARGET_H6G="${TMP}/consumer-pi-lost-record"
+mkdir -p "$TARGET_H6G"
+(cd "$TARGET_H6G" && git init -q)
+_h6_run "${TMP}/h6g-install.log" "$TARGET_H6G" --non-interactive --agents=cursor,pi \
+  --mcp-servers=eversis-collections --profile=frontend --link-mode=copy
+[[ "$_rc" -eq 0 ]] || { echo "FAIL: (h6g) cursor,pi install exited ${_rc}"; cat "${TMP}/h6g-install.log"; exit 1; }
+rm -f "${TARGET_H6G}/.agent-collections/install-selection.json"
+H6G_BEFORE="$(_tree_checksum "$TARGET_H6G")"
+_h6_run "${TMP}/h6g.log" "$TARGET_H6G" --non-interactive
+_h6_assert_stop "(h6g) framework Pi, record deleted" "${TMP}/h6g.log" "$TARGET_H6G" "$H6G_BEFORE" \
+  "--sync --non-interactive" "cursor" ""
+
+# (h6h) a record on disk that lists pi, not loaded (plain run, no --sync): no
+# stop, as before this check existed. The non-TTY default (cursor) then drops
+# Pi without recording a deselect; this pins today's behaviour.
+TARGET_H6H="${TMP}/consumer-pi-record-lists-pi"
+mkdir -p "$TARGET_H6H"
+(cd "$TARGET_H6H" && git init -q)
+_h6_run "${TMP}/h6h-install.log" "$TARGET_H6H" --non-interactive --agents=cursor,pi \
+  --mcp-servers=eversis-collections --profile=frontend --link-mode=copy
+[[ "$_rc" -eq 0 ]] || { echo "FAIL: (h6h) cursor,pi install exited ${_rc}"; cat "${TMP}/h6h-install.log"; exit 1; }
+_h6_run "${TMP}/h6h.log" "$TARGET_H6H" --non-interactive --link-mode=copy
+[[ "$_rc" -eq 0 ]] || { echo "FAIL: (h6h) plain run with pi in the record exited ${_rc}"; cat "${TMP}/h6h.log"; exit 1; }
+grep -qF 'Stopped before any change' "${TMP}/h6h.log" \
+  && { echo "FAIL: (h6h) plain run with pi in the record stopped"; cat "${TMP}/h6h.log"; exit 1; }
+grep -qF 'a Pi setup the framework did not generate' "${TMP}/h6h.log" \
+  && { echo "FAIL: (h6h) plain run calls framework Pi a hand port"; cat "${TMP}/h6h.log"; exit 1; }
+_assert_selection_agents "$TARGET_H6H" '["cursor"]' "(h6h) plain run with pi in the record"
+[[ "$(_selection_deselected "$TARGET_H6H")" == "absent" ]] \
+  || { echo "FAIL: (h6h) plain run recorded a Pi deselect"; exit 1; }
+
+# (h6i) invalid record on disk, plain run (no --sync / --upgrade, which would
+# fail in load_selection_or_fail first): the commands leave out --sync and the
+# pasted one writes a new record.
+TARGET_H6I="${TMP}/consumer-pi-hand-port-bad-record"
+mkdir -p "${TARGET_H6I}/.agent-collections"
+(cd "$TARGET_H6I" && git init -q)
+_write_pi_hand_port "$TARGET_H6I"
+printf '{ not json' > "${TARGET_H6I}/.agent-collections/install-selection.json"
+H6I_BEFORE="$(_tree_checksum "$TARGET_H6I")"
+_h6_run "${TMP}/h6i.log" "$TARGET_H6I" --non-interactive
+_h6_assert_stop "(h6i) invalid record" "${TMP}/h6i.log" "$TARGET_H6I" "$H6I_BEFORE" \
+  "--non-interactive" "cursor" ""
+grep -qxF '  .agent-collections/install-selection.json is not a valid record; both commands below write a new one.' "${TMP}/h6i.log" \
+  || { echo "FAIL: (h6i) no invalid-record line"; cat "${TMP}/h6i.log"; exit 1; }
+_h6_run "${TMP}/h6i-keep.log" "$TARGET_H6I" --non-interactive --agents cursor
+[[ "$_rc" -eq 0 ]] || { echo "FAIL: (h6i) pasted --agents cursor exited ${_rc}"; cat "${TMP}/h6i-keep.log"; exit 1; }
+_assert_selection_agents "$TARGET_H6I" '["cursor"]' "(h6i) pasted --agents cursor"
+
 # (v1) vendored copy install, install-selection.json deleted, upgrade run
 # from the project root with the vendored installer → the missing-selection
 # message prints the project-relative installer path, which exists from the
