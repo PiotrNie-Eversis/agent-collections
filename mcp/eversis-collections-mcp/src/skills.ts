@@ -12,8 +12,6 @@ export type SkillSummary = {
   description: string;
   /** `false` = hidden from the person's `/` menu; a skill without the key reports `true`. */
   userInvocable?: boolean;
-  /** Deprecated alias of userInvocable, same value, one release (removal: AC-175). */
-  userInvokable?: boolean;
 };
 
 function listSkillDirNames(skillsDir: string): string[] {
@@ -44,13 +42,11 @@ export function listSkills(startDir: string): SkillSummary[] {
     }
     const raw = fs.readFileSync(skillMd, "utf8");
     const { frontmatter } = parseSkillFrontmatter(raw);
-    const userInvocable = resolveUserInvocable(frontmatter);
     out.push({
       id,
       name: frontmatter.name ?? id,
       description: frontmatter.description ?? "",
-      userInvocable,
-      userInvokable: userInvocable,
+      userInvocable: resolveUserInvocable(frontmatter),
     });
   }
   return out;

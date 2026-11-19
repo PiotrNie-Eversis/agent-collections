@@ -1,6 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
-import { parseSkillFrontmatter } from "./frontmatter.js";
+import { parseSkillFrontmatter, REMOVED_KEYS } from "./frontmatter.js";
 import { findRepoRoot } from "./resolveRoot.js";
 
 const MAX_BODY_LINES_RECOMMENDED = 500;
@@ -71,12 +71,11 @@ function validateOneSkill(
       message: "Frontmatter must include 'description:'",
     });
   }
-  if (frontmatter["user-invokable"] !== undefined) {
+  for (const key of frontmatter.removedKeys ?? []) {
     issues.push({
-      level: "warning",
+      level: "error",
       path: path.join(relBase, "SKILL.md"),
-      message:
-        "Frontmatter key 'user-invokable' is deprecated; rename it to 'user-invocable' (the old key is accepted for one more release)",
+      message: `Frontmatter key '${key}' is not read; rename it to '${REMOVED_KEYS[key]}'`,
     });
   }
   if (lineCount > MAX_BODY_LINES_RECOMMENDED) {

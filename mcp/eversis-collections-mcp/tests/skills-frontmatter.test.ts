@@ -39,20 +39,30 @@ test("parser — quoted \"false\" and 'false' are stripped before the boolean ch
   assert.equal(fm('user-invocable: "false"\n')["user-invocable"], false);
   assert.equal(fm("user-invocable: 'false'\n")["user-invocable"], false);
   assert.equal(resolveUserInvocable(fm('user-invocable: "false"\n')), false);
-  assert.equal(fm('user-invokable: "false"\n')["user-invokable"], false);
+  assert.deepEqual(fm('user-invokable: "false"\n').removedKeys, ["user-invokable"]);
 });
 
-test("parser — legacy key user-invokable is still read", () => {
+test("parser — removed key user-invokable is reported, its value is not read", () => {
   const f = fm("user-invokable: false\n");
-  assert.equal(f["user-invokable"], false);
   assert.equal(f["user-invocable"], undefined);
-  assert.equal(resolveUserInvocable(f), false);
-  assert.equal(resolveUserInvocable(fm("user-invokable: True\n")), true);
+  assert.deepEqual(f.removedKeys, ["user-invokable"]);
+  assert.equal(resolveUserInvocable(f), true);
+  assert.deepEqual(fm("user-invokable: false\nuser-invokable: true\n").removedKeys, [
+    "user-invokable",
+  ]);
 });
 
-test("resolver — new key wins when both keys are present", () => {
-  assert.equal(resolveUserInvocable(fm("user-invocable: true\nuser-invokable: false\n")), true);
-  assert.equal(resolveUserInvocable(fm("user-invocable: false\nuser-invokable: true\n")), false);
+test("resolver — with both keys the user-invocable value wins and the removed key is still reported", () => {
+  const hidden = fm("user-invocable: false\nuser-invokable: true\n");
+  assert.equal(resolveUserInvocable(hidden), false);
+  assert.deepEqual(hidden.removedKeys, ["user-invokable"]);
+  const shown = fm("user-invocable: true\nuser-invokable: false\n");
+  assert.equal(resolveUserInvocable(shown), true);
+  assert.deepEqual(shown.removedKeys, ["user-invokable"]);
+});
+
+test("parser — no removed key leaves removedKeys undefined", () => {
+  assert.equal(fm("user-invocable: false\n").removedKeys, undefined);
 });
 
 test("resolver — missing key gives true", () => {
@@ -70,11 +80,11 @@ test("resolver — non-boolean value counts as the default true", () => {
 test("parser — nested (indented) invocation keys are ignored", () => {
   const f = fm("metadata:\n  user-invocable: false\n  user-invokable: false\n");
   assert.equal(f["user-invocable"], undefined);
-  assert.equal(f["user-invokable"], undefined);
+  assert.equal(f.removedKeys, undefined);
   assert.equal(resolveUserInvocable(f), true);
 });
 
-test("listSkills — userInvocable and legacy userInvokable carry the same value", async () => {
+test("listSkills — returns only userInvocable; a skill with only the removed key lists as true", async () => {
   const root = await makeSkillsRoot({
     "eversis-new-hidden": "user-invocable: false\n",
     "eversis-legacy-hidden": "user-invokable: false\n",
@@ -85,7 +95,7 @@ test("listSkills — userInvocable and legacy userInvokable carry the same value
     const byId = new Map(listSkills(root).map((s) => [s.id, s]));
     const expected: Record<string, boolean> = {
       "eversis-new-hidden": false,
-      "eversis-legacy-hidden": false,
+      "eversis-legacy-hidden": true,
       "eversis-both": true,
       "eversis-default": true,
     };
@@ -94,7 +104,7 @@ test("listSkills — userInvocable and legacy userInvokable carry the same value
       const s = byId.get(id);
       assert.ok(s, `missing ${id}`);
       assert.equal(s.userInvocable, value, `${id} userInvocable`);
-      assert.equal(s.userInvokable, value, `${id} userInvokable`);
+      assert.equal("userInvokable" in s, false, `${id} has no userInvokable`);
     }
   } finally {
     await rm(root, { recursive: true, force: true });
@@ -108,13 +118,12 @@ test("listSkills — entry without SKILL.md has no flag", async () => {
     const [s] = listSkills(root);
     assert.equal(s.id, "eversis-empty");
     assert.equal(s.userInvocable, undefined);
-    assert.equal(s.userInvokable, undefined);
   } finally {
     await rm(root, { recursive: true, force: true });
   }
 });
 
-test("validateAllSkills — legacy key gives one warning; ok by default, not ok when strict", async () => {
+test("validateAllSkills — removed key gives one error naming the rename; not ok without strict", async () => {
   const root = await makeSkillsRoot({
     "eversis-legacy": "user-invokable: false\n",
     "eversis-new": "user-invocable: false\n",
@@ -125,20 +134,19 @@ test("validateAllSkills — legacy key gives one warning; ok by default, not ok 
     assert.equal(result.skillCount, 3);
     assert.equal(result.issues.length, 1);
     const [issue] = result.issues;
-    assert.equal(issue.level, "warning");
+    assert.equal(issue.level, "error");
     assert.equal(issue.path, path.join(".ai", "skills", "eversis-legacy", "SKILL.md"));
-    assert.match(issue.message, /user-invokable/);
-    assert.match(issue.message, /user-invocable/);
-    assert.equal(result.ok, true);
-
-    const strict = validateAllSkills(root, { treatWarningsAsErrors: true });
-    assert.equal(strict.ok, false);
+    assert.equal(
+      issue.message,
+      "Frontmatter key 'user-invokable' is not read; rename it to 'user-invocable'"
+    );
+    assert.equal(result.ok, false);
   } finally {
     await rm(root, { recursive: true, force: true });
   }
 });
 
-test("validateAllSkills — new key alone gives no warning", async () => {
+test("validateAllSkills — new key alone gives no issues", async () => {
   const root = await makeSkillsRoot({ "eversis-new": "user-invocable: false\n" });
   try {
     const result = validateAllSkills(root, { treatWarningsAsErrors: true });

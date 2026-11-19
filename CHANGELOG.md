@@ -13,6 +13,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Migration
+
+- **Skill `/` menu flag: the old spelling is no longer read (AC-175)** — rename `user-invokable` to `user-invocable` in your own `SKILL.md` files; a skill with only the old key now shows in the `/` menu. Read `userInvocable` from `eversis_skills_list`. `eversis_skills_validate` now fails on the old key with an error that names the rename, also without `--strict`.
+
+### Removed
+
+- **Legacy `user-invokable` support in the MCP server (AC-175)** — the `eversis-collections` MCP server no longer reads the `user-invokable` frontmatter key, and `eversis_skills_list` no longer returns the `userInvokable` field.
+
 ## [0.1.0] — 2026-11-19
 
 ### Migration
