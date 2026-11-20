@@ -22,7 +22,10 @@
  *   - after the dry run (step 3), and before step 4, each version in the
  *     release is checked: when vX.Y.Z already exists locally or on origin
  *     (git ls-remote), or origin cannot be read, the script stops and nothing
- *     is written; --dry-run shows the same stop, or "would tag vX.Y.Z";
+ *     is written; --dry-run shows the same stop, or "would tag vX.Y.Z".
+ *     That stop is for copy mode. With --snapshot, versions that already have
+ *     a tag are left out instead (the snapshot range can hold versions released
+ *     earlier); only origin that cannot be read stops the script;
  *   - reminder (never a stop): when the release has no version commit but
  *     [Unreleased] in develop's CHANGELOG.md has entries, the script says so
  *     and names npm run release:version;
@@ -31,11 +34,15 @@
  *      on the copied commit (copy mode: the copy whose "(cherry picked from
  *      commit <sha>)" line names the develop commit; --snapshot: the new
  *      snapshot commit, for the highest untagged version since the previous
- *      snapshot — any others are named in a note);
+ *      snapshot — any others are named in a note; that version is offered
+ *      only when it is higher than every existing vX.Y.Z tag, local or on
+ *      origin — otherwise no tag is offered, a note says why and the commands
+ *      to tag by hand are printed);
  *   7. ask before git push origin refs/tags/vX.Y.Z.
  *
  * When the master push or a tag step is declined, the script prints the
- * commands to finish by hand.
+ * commands to finish by hand. The same commands follow a stop after the
+ * master push (the tag exists by then, or origin cannot be read).
  *
  * Ships with the framework core (also on master, so `npm run release:master`
  * resolves there), but step 1 makes it run only from develop or a feature branch.
@@ -66,7 +73,9 @@ import {
   compareVersions,
   findUnreleased,
   isUnreleasedEmpty,
+  maxVersion,
   parseReleaseSubject,
+  parseVersion,
   tagName,
 } from "./release-version.mjs";
 
@@ -128,13 +137,33 @@ function cherryPickSource(body) {
   return all.length > 0 ? all[all.length - 1][1] : null;
 }
 
-/** Where tag vX.Y.Z exists: { local, origin }. Stops when origin cannot be read. */
-function tagExists(version) {
+/**
+ * Where tag vX.Y.Z exists: { local, origin }. Stops when origin cannot be read;
+ * onLookupFail turns the cause into the stop message (default: "Nothing tagged.").
+ */
+function tagExists(version, onLookupFail = (cause) => `${cause} Nothing tagged.`) {
   const tag = tagName(version);
   const local = git(["rev-parse", "--verify", "--quiet", `refs/tags/${tag}`], { allowFailure: true }) !== null;
   const remote = git(["ls-remote", "--tags", REMOTE, `refs/tags/${tag}`], { allowFailure: true });
-  if (remote === null) fail(`git ls-remote --tags ${REMOTE} failed; cannot check whether ${tag} exists on ${REMOTE}. Nothing tagged.`);
+  if (remote === null) fail(onLookupFail(`git ls-remote --tags ${REMOTE} failed; cannot check whether ${tag} exists on ${REMOTE}.`));
   return { local, origin: remote !== "" };
+}
+
+/** Plain versions of every vX.Y.Z tag, local and on origin. Stops when origin cannot be read. */
+function existingTagVersions() {
+  const versions = new Set();
+  const add = (name) => {
+    const m = /^v(.+)$/.exec(name);
+    if (m && parseVersion(m[1])) versions.add(m[1]);
+  };
+  for (const line of (git(["tag", "-l", "v*"]) || "").split("\n")) add(line.trim());
+  const listing = git(["ls-remote", "--tags", REMOTE], { allowFailure: true });
+  if (listing === null) fail(`git ls-remote --tags ${REMOTE} failed; cannot check the tags on ${REMOTE}. Nothing written.`);
+  for (const line of listing.split("\n")) {
+    const m = /\trefs\/tags\/([^\s^]+)(\^\{\})?$/.exec(line.trim());
+    if (m) add(m[1]);
+  }
+  return versions;
 }
 
 /** "locally", "on origin" or both, for a tagExists() result. */
@@ -147,6 +176,17 @@ function where(exists) {
 function manualTagCommands(version, sha) {
   const tag = tagName(version);
   return [`  git tag -a ${tag} -m "Agent Collections ${version}" ${sha}`, `  git push ${REMOTE} refs/tags/${tag}`];
+}
+
+/** Stop message after master was pushed: the cause lines, then how to tag by hand. */
+function afterPushStop(causeLines, version, sha) {
+  const short = git(["rev-parse", "--short", sha]);
+  return [
+    `'${TARGET}' is already pushed, but ${causeLines[0]}`,
+    ...causeLines.slice(1),
+    `Once that is sorted out, tag ${short} by hand with:`,
+    ...manualTagCommands(version, sha),
+  ].join("\n");
 }
 
 /**
@@ -273,18 +313,27 @@ async function main() {
 
   // Version commits in this release; their tags are checked before anything is written.
   let planned;
+  // Snapshot mode: a version not offered because a higher tag exists (tag by hand).
+  let notOffered = null;
   if (opts.snapshot) {
+    const existing = existingTagVersions();
     const untagged = versionCommitsSinceSnapshot()
-      .filter((c) => {
-        const exists = tagExists(c.version);
-        return !exists.local && !exists.origin;
-      })
+      .filter((c) => !existing.has(c.version))
       .sort((a, b) => compareVersions(a.version, b.version));
     const highest = untagged[untagged.length - 1];
-    planned = highest ? [{ version: highest.version, label: "the new snapshot commit" }] : [];
-    if (untagged.length > 1) {
-      const others = untagged.slice(0, -1).map((c) => c.version).join(", ");
-      console.log(`release-master: note: this release also carries version ${others}; only the highest, ${tagName(highest.version)}, is tagged (on the new snapshot commit). The others stay untagged.`);
+    const highestTag = maxVersion([...existing]);
+    if (highest && highestTag && compareVersions(highest.version, highestTag) <= 0) {
+      // A tag on the newest master commit must not carry a lower version than an existing one.
+      notOffered = highest.version;
+      planned = [];
+      console.log(`release-master: note: this release carries version ${untagged.map((c) => c.version).join(", ")} without a tag, but ${tagName(highestTag)} already exists and is not lower; no tag is offered. Tag by hand if you mean it (after '${TARGET}' is pushed):`);
+      for (const line of manualTagCommands(notOffered, opts.dryRun ? "<new snapshot commit>" : `<sha of the new '${TARGET}' commit>`)) console.log(line);
+    } else {
+      planned = highest ? [{ version: highest.version, label: "the new snapshot commit" }] : [];
+      if (untagged.length > 1) {
+        const others = untagged.slice(0, -1).map((c) => c.version).join(", ");
+        console.log(`release-master: note: this release also carries version ${others}; only the highest, ${tagName(highest.version)}, is tagged (on the new snapshot commit). The others stay untagged.`);
+      }
     }
   } else {
     planned = versionsInPreview(preview).map((v) => ({ version: v.version, label: `the copy of ${v.short}` }));
@@ -298,7 +347,7 @@ async function main() {
   if (opts.dryRun) {
     for (const p of planned) console.log(`release-master: would tag ${tagName(p.version)} on ${p.label}`);
   }
-  if (planned.length === 0 && unreleasedHasEntries()) {
+  if (planned.length === 0 && notOffered === null && unreleasedHasEntries()) {
     console.log(`release-master: reminder: [Unreleased] in ${SOURCE}'s CHANGELOG.md has entries, but this release has no version commit. To release them as a version, stop here and run npm run release:version on ${SOURCE} first.`);
   }
   if (opts.dryRun) return;
@@ -313,6 +362,12 @@ async function main() {
   const before = git(["rev-parse", `refs/heads/${TARGET}`]);
   runRelease(passThrough);
   console.log(git(["log", "--stat", "--format=%h %s", `${before}..${TARGET}`]).split("\n").slice(0, 60).join("\n"));
+
+  if (notOffered !== null) {
+    const snapshotSha = git(["rev-parse", `refs/heads/${TARGET}`]);
+    console.log(`release-master: ${tagName(notOffered)} not offered (a tag that is not lower exists). After '${TARGET}' is pushed, tag by hand if you mean it:`);
+    for (const line of manualTagCommands(notOffered, snapshotSha)) console.log(line);
+  }
 
   // Copy mode: the copies of the version commits; snapshot: the new snapshot commit.
   const tagTargets = opts.snapshot
@@ -336,15 +391,14 @@ async function main() {
   for (const t of tagTargets) {
     const tag = tagName(t.version);
     const short = git(["rev-parse", "--short", t.sha]);
-    const exists = tagExists(t.version);
+    const exists = tagExists(t.version, (cause) => afterPushStop([`the tag check failed: ${cause}`], t.version, t.sha));
     if (exists.local || exists.origin) {
       fail(
-        [
-          `'${TARGET}' is already pushed, but tag ${tag} now exists ${where(exists)}; it was not changed.`,
-          `Check it with: git show ${tag}`,
-          `Once that is sorted out, tag ${short} by hand with:`,
-          ...manualTagCommands(t.version, t.sha),
-        ].join("\n"),
+        afterPushStop(
+          [`tag ${tag} now exists ${where(exists)}; it was not changed.`, `Check it with: git show ${tag}`],
+          t.version,
+          t.sha,
+        ),
       );
     }
     if (!(await confirm(`Create annotated tag ${tag} on ${short}?`, opts.yes))) {

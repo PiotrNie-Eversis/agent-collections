@@ -18,7 +18,8 @@
  *   5. take the given version (plain X.Y.Z, no tag vX.Y.Z yet, greater than
  *      the last version — otherwise stop) or propose one: minor while the
  *      version is 0.x, major from 1.x on, when [Unreleased] has a
- *      "### Migration" or "### Removed" heading or the word "breaking";
+ *      "### Migration" or "### Removed" heading or the word "breaking"
+ *      (not "non-breaking" or "nonbreaking");
  *      otherwise patch;
  *   6. show the version, the tag, the package.json change and the CHANGELOG
  *      change (--dry-run stops here; nothing is written);
@@ -117,9 +118,9 @@ export function isUnreleasedEmpty(body) {
   return body.split(/\r?\n/).every((line) => line.trim() === "" || /^###(\s|$)/.test(line.trim()));
 }
 
-/** True when an [Unreleased] body has a "### Migration" or "### Removed" heading or the word "breaking". */
+/** True when an [Unreleased] body has a "### Migration" or "### Removed" heading or the word "breaking" (not "non-breaking" / "nonbreaking"). */
 export function hasBreakingSignal(body) {
-  return /^###\s+(Migration|Removed)\s*$/m.test(body) || /breaking/i.test(body);
+  return /^###\s+(Migration|Removed)\s*$/m.test(body) || /(?<!\bnon-?)\bbreaking\b/i.test(body);
 }
 
 /** Proposes the next version: minor (0.x) or major (1.x and later) on a breaking signal, else patch. */

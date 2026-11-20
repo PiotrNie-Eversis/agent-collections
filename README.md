@@ -333,7 +333,7 @@ Some servers need **API keys or OAuth** — follow each provider’s docs. After
 | Rule | Detail |
 |------|--------|
 | Scheme | [Semantic Versioning](https://semver.org/) on this repository |
-| Tags | Annotated **`vX.Y.Z`** tags on `master` (message `Agent Collections X.Y.Z`), one per version, on the commit that carries the version to `master` |
+| Tags | Annotated **`vX.Y.Z`** tags on `master` (message `Agent Collections X.Y.Z`), one per version, on the commit that carries the version to `master`. With `--snapshot`, a version gets a tag only when it is higher than every existing `vX.Y.Z` tag (local or on `origin`); otherwise no tag is offered and `npm run release:master` prints the manual tag commands instead |
 | Making a version | On `develop`: `npm run release:version` (moves `[Unreleased]` in `CHANGELOG.md` to a dated `## [X.Y.Z]` heading, bumps the root `package.json` version, commits `chore(release): X.Y.Z`), `git push origin develop`, then `npm run release:master` (copies the version commit to `master` and, after a confirm, creates and pushes the tag). Details: [`scripts/README.md`](./scripts/README.md) "Branches and releases" |
 | Cadence | Every release to `master` that adds user-visible `CHANGELOG.md` entries gets a version; releases with internal changes only may go without one (`npm run release:master` prints a reminder) |
 | Release unit | One git tag covers core (`.ai/`), adapters, installer, and MCP **together** — not a separate npm package for `.ai/` in MVP |

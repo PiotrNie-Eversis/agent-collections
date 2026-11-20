@@ -25,8 +25,28 @@ import { parseReleaseSubject } from "./release-version.mjs";
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const SRC_ROOT = path.resolve(__dirname, "..");
 
+// Child processes and git calls run without inherited GIT_* variables (GIT_DIR,
+// GIT_INDEX_FILE, GIT_WORK_TREE, ...), so a run from inside a git hook or with
+// those set cannot point git at another repository.
+const CHILD_ENV = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith("GIT_")));
+const RELEASE_FILES = ["CHANGELOG.md", "package.json", "website/src/pages/changelog.md"];
+
+// Second line of defence: the real repository must be unchanged after the suite.
+function realRepoState() {
+  const status = spawnSync("git", ["status", "--porcelain"], { cwd: SRC_ROOT, encoding: "utf8", env: CHILD_ENV }).stdout;
+  const files = RELEASE_FILES.map((rel) => {
+    const file = path.join(SRC_ROOT, rel);
+    return fs.existsSync(file) ? fs.readFileSync(file, "utf8") : null;
+  });
+  return { status, files };
+}
+const REAL_BEFORE = realRepoState();
+
 const tmpRoot = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "release-master-")));
-after(() => fs.rmSync(tmpRoot, { recursive: true, force: true }));
+after(() => {
+  fs.rmSync(tmpRoot, { recursive: true, force: true });
+  assert.deepEqual(realRepoState(), REAL_BEFORE, "the real repository changed during the tests");
+});
 
 const CHANGELOG = [
   "# Changelog",
@@ -49,7 +69,7 @@ const PACKAGE_TEXT = '{\n  "name": "proj",\n  "version": "0.1.0",\n  "private": 
 
 /** Runs a command and fails the test on a non-zero exit. */
 function run(cwd, cmd, args) {
-  const r = spawnSync(cmd, args, { cwd, encoding: "utf8" });
+  const r = spawnSync(cmd, args, { cwd, encoding: "utf8", env: CHILD_ENV });
   assert.equal(r.status, 0, `${cmd} ${args.join(" ")} failed:\n${r.stderr}${r.stdout}`);
   return r.stdout.trim();
 }
@@ -126,6 +146,7 @@ function releaseMaster(repo, args) {
   return spawnSync(process.execPath, [path.join(repo, "scripts/release-master.mjs"), ...args], {
     cwd: repo,
     encoding: "utf8",
+    env: CHILD_ENV,
     timeout: 60000,
   });
 }
@@ -133,7 +154,7 @@ function releaseMaster(repo, args) {
 const rev = (repo, ref) => g(repo, "rev-parse", ref);
 const remoteTag = (repo, tag) => g(repo, "ls-remote", "--tags", "origin", `refs/tags/${tag}`);
 const localTag = (repo, tag) =>
-  spawnSync("git", ["rev-parse", "--verify", "--quiet", `refs/tags/${tag}`], { cwd: repo, encoding: "utf8" }).status === 0;
+  spawnSync("git", ["rev-parse", "--verify", "--quiet", `refs/tags/${tag}`], { cwd: repo, encoding: "utf8", env: CHILD_ENV }).status === 0;
 
 // --- Unit --------------------------------------------------------------------
 
@@ -307,4 +328,54 @@ test("(f) no terminal without --yes refuses as before", () => {
   assert.equal(rev(repo, "master"), master);
   assert.equal(localTag(repo, "v0.1.1"), false);
   assert.equal(remoteTag(repo, "v0.1.1"), "");
+});
+
+test("(e3) --snapshot offers no tag for a version lower than an existing tag", () => {
+  const { repo } = makeRepo();
+  makeVersion(repo, "0.2.0");
+  // 0.2.0 reaches master as a copy without a tag; v0.3.0 is tagged elsewhere.
+  run(repo, "bash", ["scripts/release-to-master.sh"]);
+  g(repo, "tag", "-a", "v0.3.0", "-m", "Agent Collections 0.3.0", "master");
+  g(repo, "push", "-q", "origin", "master", "develop", "refs/tags/v0.3.0");
+  coreCommit(repo, "core v3");
+  g(repo, "push", "-q", "origin", "develop");
+
+  const dry = releaseMaster(repo, ["--snapshot", "--dry-run"]);
+  assert.equal(dry.status, 0, `${dry.stdout}\n${dry.stderr}`);
+  assert.doesNotMatch(dry.stdout, /would tag/);
+  assert.match(dry.stdout, /version 0\.2\.0 without a tag, but v0\.3\.0 already exists and is not lower; no tag is offered/);
+  assert.match(dry.stdout, /git tag -a v0\.2\.0 -m "Agent Collections 0\.2\.0" /);
+  assert.match(dry.stdout, /git push origin refs\/tags\/v0\.2\.0/);
+
+  const r = releaseMaster(repo, ["--snapshot", "--yes"]);
+  assert.equal(r.status, 0, `${r.stdout}\n${r.stderr}`);
+  assert.match(g(repo, "log", "-1", "--format=%s", "master"), /^release: develop@/);
+  assert.ok(r.stdout.includes(`git tag -a v0.2.0 -m "Agent Collections 0.2.0" ${rev(repo, "master")}`), r.stdout);
+  assert.equal(localTag(repo, "v0.2.0"), false);
+  assert.equal(remoteTag(repo, "v0.2.0"), "");
+  assert.equal(rev(repo, "master"), rev(repo, "origin/master"));
+});
+
+test("(g) origin unreadable after the master push stops with the manual tag commands", () => {
+  const { repo, origin } = makeRepo();
+  makeVersion(repo, "0.1.1");
+  g(repo, "push", "-q", "origin", "develop");
+  // Reads of origin (ls-remote, fetch) fail once master has been pushed: a
+  // post-receive hook in the bare origin writes a marker, and the
+  // upload-pack wrapper used for reads refuses while it exists.
+  const marker = path.join(path.dirname(origin), "unreachable");
+  const hook = path.join(origin, "hooks/post-receive");
+  fs.writeFileSync(hook, `#!/bin/sh\nwhile read old new ref; do [ "$ref" = refs/heads/master ] && touch '${marker}'; done\nexit 0\n`, { mode: 0o755 });
+  const wrapper = path.join(path.dirname(origin), "upload-pack.sh");
+  fs.writeFileSync(wrapper, `#!/bin/sh\nif [ -f '${marker}' ]; then echo "origin unreachable" >&2; exit 1; fi\nexec git-upload-pack "$@"\n`, { mode: 0o755 });
+  g(repo, "config", "remote.origin.uploadpack", wrapper);
+
+  const r = releaseMaster(repo, ["--yes"]);
+  assert.equal(r.status, 1, `${r.stdout}\n${r.stderr}`);
+  assert.ok(fs.existsSync(marker), "master push did not reach origin");
+  const copy = rev(repo, "master");
+  assert.match(r.stderr, /'master' is already pushed, but the tag check failed: git ls-remote --tags origin failed/);
+  assert.ok(r.stderr.includes(`git tag -a v0.1.1 -m "Agent Collections 0.1.1" ${copy}`), r.stderr);
+  assert.match(r.stderr, /git push origin refs\/tags\/v0\.1\.1/);
+  assert.equal(localTag(repo, "v0.1.1"), false);
 });

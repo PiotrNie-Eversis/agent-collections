@@ -49,9 +49,14 @@ const RELEASE_FILES = ["CHANGELOG.md", "package.json", "website/src/pages/change
 const RESTORED =
   "release-version: stopped — CHANGELOG.md, package.json and website/src/pages/changelog.md restored.";
 
+// Child processes and git calls run without inherited GIT_* variables (GIT_DIR,
+// GIT_INDEX_FILE, GIT_WORK_TREE, ...), so a run from inside a git hook or with
+// those set cannot point git at another repository.
+const CHILD_ENV = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith("GIT_")));
+
 // Second line of defence: the real repository must be unchanged after the suite.
 function realRepoState() {
-  const status = spawnSync("git", ["status", "--porcelain"], { cwd: SRC_ROOT, encoding: "utf8" }).stdout;
+  const status = spawnSync("git", ["status", "--porcelain"], { cwd: SRC_ROOT, encoding: "utf8", env: CHILD_ENV }).stdout;
   const files = RELEASE_FILES.map((rel) => {
     const file = path.join(SRC_ROOT, rel);
     return fs.existsSync(file) ? fs.readFileSync(file, "utf8") : null;
@@ -102,7 +107,7 @@ const PACKAGE_TEXT = '{\n  "name": "proj",\n  "version": "0.1.0",\n  "private": 
 
 /** Runs a command and fails the test on a non-zero exit. */
 function run(cwd, cmd, args) {
-  const r = spawnSync(cmd, args, { cwd, encoding: "utf8" });
+  const r = spawnSync(cmd, args, { cwd, encoding: "utf8", env: CHILD_ENV });
   assert.equal(r.status, 0, `${cmd} ${args.join(" ")} failed:\n${r.stderr}${r.stdout}`);
   return r.stdout.trim();
 }
@@ -157,6 +162,7 @@ function cli(repo, args) {
   return spawnSync(process.execPath, [path.join(repo, "scripts/release-version.mjs"), ...args], {
     cwd: repo,
     encoding: "utf8",
+    env: CHILD_ENV,
     timeout: 30000,
   });
 }
@@ -171,6 +177,7 @@ function child(cwd, body) {
   return spawnSync(process.execPath, ["--input-type=module", "-e", code], {
     cwd,
     encoding: "utf8",
+    env: CHILD_ENV,
     timeout: 15000,
   });
 }
@@ -226,6 +233,15 @@ test("proposeVersion: patch, minor while 0.x, major from 1.x", () => {
   assert.equal(proposeVersion("1.2.3", "### Fixed\n- x\n"), "1.2.4");
   assert.equal(hasBreakingSignal("### Fixed\n- a BREAKING change\n"), true);
   assert.equal(hasBreakingSignal("### Fixed\n- removed nothing\n"), false);
+});
+
+test("proposeVersion: non-breaking is not a breaking signal", () => {
+  assert.equal(proposeVersion("0.1.0", "### Changed\n- A non-breaking change.\n"), "0.1.1");
+  assert.equal(proposeVersion("0.1.0", "### Changed\n- A nonbreaking change.\n"), "0.1.1");
+  assert.equal(proposeVersion("0.1.0", "### Changed\n- Non-Breaking cleanup.\n"), "0.1.1");
+  assert.equal(proposeVersion("0.1.0", "### Changed\n- A breaking change.\n"), "0.2.0");
+  assert.equal(proposeVersion("1.4.2", "### Changed\n- A breaking change.\n"), "2.0.0");
+  assert.equal(hasBreakingSignal("- a non-breaking fix and a breaking rename\n"), true);
 });
 
 test("tagName and parseReleaseSubject", () => {
