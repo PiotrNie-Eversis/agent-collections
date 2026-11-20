@@ -331,6 +331,9 @@ function parseArgs(argv) {
       console.log(
         [
           "Usage: node scripts/release-master.mjs [--dry-run] [--yes] [--verbose] [--snapshot [--allow-diverged]]",
+          "       npm run release:master -- [--dry-run] [--yes] [--verbose] [--snapshot [--allow-diverged]]",
+          "",
+          "With npm, put the options after -- (npm keeps the options before it for itself).",
           "",
           "  --dry-run         Fetch, check and show the release and the tags it would make; write nothing.",
           "  --yes             Do not ask; write, push master, create and push the version tags.",

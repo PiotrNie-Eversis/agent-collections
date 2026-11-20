@@ -567,6 +567,11 @@ test("the preview shows a skipped count, --verbose the full list, and the list i
   assert.equal(verbose.status, 0, `${verbose.stdout}\n${verbose.stderr}`);
   assert.equal(verbose.stdout.match(/^ {2}skip \(work-only\) [0-9a-f]+ docs: /gm).length, 2);
   assert.doesNotMatch(verbose.stdout, /skipped 2 commit\(s\)/);
+  // --verbose shows the script's own dry-run output whole and unchanged, as one block.
+  const script = spawnSync("bash", ["scripts/release-to-master.sh", "--dry-run"], { cwd: repo, encoding: "utf8", env: CHILD_ENV });
+  assert.equal(script.status, 0, `${script.stdout}\n${script.stderr}`);
+  assert.ok(script.stdout.trim().length > 0, "the script printed nothing");
+  assert.ok(verbose.stdout.includes(script.stdout), `script output not shown verbatim:\n--- script ---\n${script.stdout}\n--- release-master ---\n${verbose.stdout}`);
 
   const r = releaseMaster(repo, ["--yes"]);
   assert.equal(r.status, 0, `${r.stdout}\n${r.stderr}`);
