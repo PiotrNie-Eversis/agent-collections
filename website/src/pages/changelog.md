@@ -21,6 +21,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.0] — 2026-11-20
+
 ### Migration
 
 - **Hand-ported Pi setups stop a first install too (AC-157)** — a run without `--agents` now stops with exit 1 before writing anything when `.pi/` holds a Pi setup the framework did not generate, not only `--upgrade` / `--sync`: a first install (also `--non-interactive`, and in an interactive terminal before the agent wizard), a `--sync` without a record and a plain re-run. No stop when the record on disk lists `pi` or records a Pi deselect. Without a loaded record the message names `--sync --non-interactive --agents <current>,pi` (migrate) and `--sync --non-interactive --agents <current>` (keep Pi out), with the `--mcp-servers`, `--profile`, `--vendor` and `--link-mode` you typed; with an invalid record on disk, without `--sync`. CI jobs that install such a project need one explicit `--agents`.
