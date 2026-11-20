@@ -333,7 +333,9 @@ Some servers need **API keys or OAuth** — follow each provider’s docs. After
 | Rule | Detail |
 |------|--------|
 | Scheme | [Semantic Versioning](https://semver.org/) on this repository |
-| First placeholder | **`v0.0.1`** |
+| Tags | Annotated **`vX.Y.Z`** tags on `master` (message `Agent Collections X.Y.Z`), one per version, on the commit that carries the version to `master` |
+| Making a version | On `develop`: `npm run release:version` (moves `[Unreleased]` in `CHANGELOG.md` to a dated `## [X.Y.Z]` heading, bumps the root `package.json` version, commits `chore(release): X.Y.Z`), `git push origin develop`, then `npm run release:master` (copies the version commit to `master` and, after a confirm, creates and pushes the tag). Details: [`scripts/README.md`](./scripts/README.md) "Branches and releases" |
+| Cadence | Every release to `master` that adds user-visible `CHANGELOG.md` entries gets a version; releases with internal changes only may go without one (`npm run release:master` prints a reminder) |
 | Release unit | One git tag covers core (`.ai/`), adapters, installer, and MCP **together** — not a separate npm package for `.ai/` in MVP |
 | Pinning | Consumers pin via **git tag**, **submodule ref**, or installer `--collections-home` |
 | Changelog | Root [`CHANGELOG.md`](./CHANGELOG.md) — Keep a Changelog + SemVer; docs site `/changelog` is **generated** from this file (`node scripts/sync-changelog.mjs`) |
@@ -402,8 +404,8 @@ Primary prompt entry = stable ids (`eversis-implement`, `eversis-review`). Optio
 .ai/                 # SSOT — rules, skills, prompts
 adapters/             # cursor, claude, pi, opencode, website (docs-site prompt pages) + sync.mjs + profiles/
 mcp/                  # eversis-collections-mcp (skills from .ai/skills)
-scripts/              # setup-agent-collections.sh (+ lib/); release-master.mjs, release-to-master.sh,
-                      # check-release-tree.sh (develop → master); sync-changelog.mjs,
+scripts/              # setup-agent-collections.sh (+ lib/); release-version.mjs, release-master.mjs,
+                      # release-to-master.sh, check-release-tree.sh (develop → master); sync-changelog.mjs,
                       # validate-spec-artifacts.mjs
 templates/            # AGENTS, stack, mcp.json seeds, Claude templates (claude-CLAUDE.template.md,
                       # claude-settings.json), MCP launcher (run-eversis-collections-mcp.sh)

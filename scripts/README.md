@@ -8,7 +8,10 @@ Consumer install / upgrade entry for **Agent Collections**.
 | `setup-agent-collections.test.sh` | Non-interactive smoke test |
 | `lib/setup-agent-collections/` | Shared bash/node helpers |
 | `release-to-master.sh` | Publish `develop` to `master` by copying core commits (`--snapshot`: one filtered snapshot; maintainers) |
-| `release-master.mjs` | Guided wrapper around `release-to-master.sh` (`npm run release:master`; see below) |
+| `release-master.mjs` | Guided wrapper around `release-to-master.sh` (`npm run release:master`; also creates and pushes the `vX.Y.Z` tags; see below) |
+| `release-master.test.mjs` | Tests for the guided release and its tag step (`node --test scripts/release-master.test.mjs`; runs locally, not in CI) |
+| `release-version.mjs` | Version step on `develop`: moves `[Unreleased]` to a dated version, bumps `package.json`, commits `chore(release): X.Y.Z` (`npm run release:version`; see below) |
+| `release-version.test.mjs` | Tests for the version step (`node --test scripts/release-version.test.mjs`; runs locally, not in CI) |
 | `release-to-master.test.sh` | Tests for the release script and `.githooks/pre-commit` |
 | `lib/release-paths.sh` | Reads `.release-exclude` (work-only paths) for the release script and hook |
 | `check-release-tree.sh` | Fails when a commit carries `.release-exclude` paths (CI guard for `master`) |
@@ -24,6 +27,20 @@ Consumer install / upgrade entry for **Agent Collections**.
 
 - **`develop`** is the working branch. It also tracks work-only material: `docs/specs/`, `docs/context/<project>/`, `docs/reports/`, `docs/plans/`, `docs/decisions/` entries (full list: [`.release-exclude`](../.release-exclude)).
 - **`master`** is production and carries only the framework core (consumers vendor it). It is **never merged** from `develop`.
+- **Version:** before a release that should carry a version, run on `develop`
+
+  ```bash
+  npm run release:version -- --dry-run   # show the version, the tag and the CHANGELOG change; write nothing
+  npm run release:version                # or: npm run release:version -- X.Y.Z
+  git push origin develop
+  ```
+
+  (or `node scripts/release-version.mjs [X.Y.Z] [--dry-run] [--yes]`). It moves the `## [Unreleased]` entries of `CHANGELOG.md` under `## [X.Y.Z] — YYYY-MM-DD` (local date) with a new empty `## [Unreleased]` above them, sets the root `package.json` `version`, regenerates `website/src/pages/changelog.md`, shows the result, asks, and commits `chore(release): X.Y.Z` with exactly those three files. `--dry-run` stops after showing the change; `--yes` skips the one question before the commit (every refusal still applies). Without a terminal and without `--yes` it refuses before writing anything. On every stop after the writes and before the commit (answer "no", Ctrl-C, a failed site changelog sync, a failed commit) the three files get their previous content back and the script prints `release-version: stopped — CHANGELOG.md, package.json and website/src/pages/changelog.md restored.`
+  - **Last version:** the highest of the top `## [X.Y.Z]` heading in `CHANGELOG.md`, the root `package.json` version and the plain `vX.Y.Z` tags, local and on `origin` (`0.0.0` when there is none). With no `origin` remote only local tags are checked (a note says so); when `origin` exists but `git ls-remote` fails, the script stops.
+  - **Proposal:** without a version argument it proposes one. When `[Unreleased]` has a `### Migration` or `### Removed` heading or the word "breaking": minor while the last version is `0.x`, major from `1.x` on. Otherwise: patch. A given version is never replaced by the proposal.
+  - **Refusals (exit 1, nothing written):** on `master` or a detached HEAD (any other branch than `develop` only gets a note); uncommitted changes in `CHANGELOG.md`, `package.json` or `website/src/pages/changelog.md` (named); no `## [Unreleased]` heading; an `[Unreleased]` with nothing besides `###` headings and blank lines; a given version that is not plain `X.Y.Z` (no `v`, no pre-release); tag `vX.Y.Z` that already exists (says locally or on `origin`); a version not greater than the last one (names the last version and where it came from).
+
+  The version commit is an ordinary core commit, so the release below copies it to `master` like any other.
 - **Release:** from any branch except `master`, run
 
   ```bash
@@ -33,6 +50,22 @@ Consumer install / upgrade entry for **Agent Collections**.
   ```
 
   Guided alternative (run from `develop`; refuses to run on `master`): `npm run release:master` (or `node scripts/release-master.mjs`, with `--dry-run`, `--yes`, `--snapshot`, `--allow-diverged`). It fetches `origin`, stops when local `develop` or `master` differs from `origin`, shows the dry run, then asks before writing to `master` and before `git push origin master`.
+
+  **Version tags.** When the release carries `chore(release): X.Y.Z` commits, the guided release also makes the annotated tag `vX.Y.Z` (message `Agent Collections X.Y.Z`):
+  - **Check before writing:** right after the dry run, and before the first question, each version in the release is checked locally and on `origin` (`git ls-remote`). In copy mode an existing `vX.Y.Z` stops the run with nothing written; when `origin` cannot be read, the run stops too. `--dry-run` shows the same stop, or `release-master: would tag vX.Y.Z on the copy of <short>` (`on the new snapshot commit` with `--snapshot`).
+  - **Tag and push:** only after `git push origin master` succeeded, for each version commit the script checks the tag again, asks `Create annotated tag vX.Y.Z on <short>?` (`git tag -a` on the copy whose `(cherry picked from commit …)` line names the `develop` commit), then asks `Push tag vX.Y.Z to origin?` (`git push origin refs/tags/vX.Y.Z`). `--yes` answers both. When the second check finds the tag, the script stops, says `master` is already pushed and prints the commands below.
+  - **Snapshot mode:** the new snapshot commit gets the tag of the highest version commit on `develop` since the previous snapshot whose tag does not exist yet; a note names any other untagged versions, which stay untagged.
+  - **Reminder:** when the release has no version commit but `[Unreleased]` in `develop`'s `CHANGELOG.md` has entries, the script prints `release-master: reminder: …` naming `npm run release:version`. It never stops the release.
+  - **Declined steps:** when you answer "no" to the `master` push or to a tag question, the script prints the commands to finish by hand.
+
+  **Cadence.** Every release to `master` whose copied commits add user-visible `[Unreleased]` entries gets a version: run `npm run release:version` first. Releases with internal changes only may go without one.
+
+  **Manual tag (recovery).** When a version commit reached `master` without its tag, tag the copy on `master` and push it:
+
+  ```bash
+  git tag -a vX.Y.Z -m "Agent Collections X.Y.Z" <sha>
+  git push origin refs/tags/vX.Y.Z
+  ```
 
   **Copy mode (default).** The script copies each core commit of `develop` to `master` as its own commit, in `develop` order, like `git cherry-pick -x`: same author and author date, and the message ends with `(cherry picked from commit <full sha>)`. You are the committer. It needs git 2.40 or later.
   - **Base:** the latest `release: develop@<sha>` commit on `master`. Its body line `Snapshot of develop <full sha>` says which `develop` commit it covers. Only commits after that one are looked at.

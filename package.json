@@ -18,6 +18,7 @@
     "website:changelog:sync": "node scripts/sync-changelog.mjs",
     "website:changelog:check": "node scripts/sync-changelog.mjs --check",
     "website:diagrams:check": "node scripts/check-docs-diagrams.mjs",
-    "release:master": "node scripts/release-master.mjs"
+    "release:master": "node scripts/release-master.mjs",
+    "release:version": "node scripts/release-version.mjs"
   }
 }

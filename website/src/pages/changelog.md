@@ -26,6 +26,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Hand-ported Pi setups stop a first install too (AC-157)** — a run without `--agents` now stops with exit 1 before writing anything when `.pi/` holds a Pi setup the framework did not generate, not only `--upgrade` / `--sync`: a first install (also `--non-interactive`, and in an interactive terminal before the agent wizard), a `--sync` without a record and a plain re-run. No stop when the record on disk lists `pi` or records a Pi deselect. Without a loaded record the message names `--sync --non-interactive --agents <current>,pi` (migrate) and `--sync --non-interactive --agents <current>` (keep Pi out), with the `--mcp-servers`, `--profile`, `--vendor` and `--link-mode` you typed; with an invalid record on disk, without `--sync`. CI jobs that install such a project need one explicit `--agents`.
 - **Skill `/` menu flag: the old spelling is no longer read (AC-175)** — rename `user-invokable` to `user-invocable` in your own `SKILL.md` files; a skill with only the old key now shows in the `/` menu. Read `userInvocable` from `eversis_skills_list`. `eversis_skills_validate` now fails on the old key with an error that names the rename, also without `--strict`.
 
+### Added
+
+- **Versioned releases (AC-236)** — `npm run release:version [-- X.Y.Z] [--dry-run] [--yes]` on `develop` moves `[Unreleased]` to a dated version heading, bumps `package.json` and commits `chore(release): X.Y.Z`; `npm run release:master` then offers an annotated `vX.Y.Z` tag on the copied commit and pushes it after a confirm, and reminds you when a release has unreleased entries but no version.
+
 ### Removed
 
 - **Legacy `user-invokable` support in the MCP server (AC-175)** — the `eversis-collections` MCP server no longer reads the `user-invokable` frontmatter key, and `eversis_skills_list` no longer returns the `userInvokable` field.
