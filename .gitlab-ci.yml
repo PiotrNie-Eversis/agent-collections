@@ -14,7 +14,9 @@
 # generated prompt, skill or extension, or reports a `.pi/mcp.json` config error.
 # The same jobs run the Pi adapter unit tests and the process rules integration
 # test (AC-134), which starts Pi with a stub model and fails when the rules
-# section does not reach the request.
+# section does not reach the request, and the file exclusions integration test,
+# which starts Pi with a stub model and fails when an excluded file or
+# a .piignore write gets through.
 #   - pi-load-check:pinned runs Pi $PI_VERSION_PINNED on merge requests and on
 #     develop pushes that touch the watched paths.
 #   - pi-load-check:latest runs the latest Pi release in scheduled pipelines
@@ -64,6 +66,7 @@ master-work-only-paths:
     - node --test 'adapters/pi/*.test.mjs'
     - node --test 'adapters/lib/*.test.mjs'
     - node --test adapters/pi/process-rules.integration.mjs
+    - node --test adapters/pi/file-exclusions.integration.mjs
 
 # Pinned Pi on framework changes. Each rule names its pipeline source, because
 # `changes:` is always true in scheduled pipelines.
@@ -87,6 +90,10 @@ pi-load-check:pinned:
         - scripts/pi-load-check*.mjs
         - package.json
         - .gitlab-ci.yml
+        - .cursorignore
+        - .claudeignore
+        - .opencodeignore
+        - .piignore
     - if: '$CI_PIPELINE_SOURCE == "push" && $CI_COMMIT_BRANCH == "develop"'
       changes: *pi-load-check-paths
 

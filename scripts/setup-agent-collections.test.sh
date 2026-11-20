@@ -521,6 +521,13 @@ _assert_pi_tree() {
     || { echo "FAIL: ${label}: missing generated .pi/extensions/eversis-process-rules.ts"; exit 1; }
   grep -qF "$PI_MARKER" "${target}/.pi/extensions/eversis-review.ts" 2>/dev/null \
     || { echo "FAIL: ${label}: missing generated .pi/extensions/eversis-review.ts"; exit 1; }
+  # Pi: the file-exclusions extension and the merged .piignore it reads.
+  grep -qF "$PI_MARKER" "${target}/.pi/extensions/eversis-file-exclusions.ts" 2>/dev/null \
+    || { echo "FAIL: ${label}: missing generated .pi/extensions/eversis-file-exclusions.ts"; exit 1; }
+  grep -qF '# agent-collections framework [begin]' "${target}/.piignore" 2>/dev/null \
+    || { echo "FAIL: ${label}: .piignore missing or has no framework block"; exit 1; }
+  grep -qxF '!.env.example' "${target}/.piignore" 2>/dev/null \
+    || { echo "FAIL: ${label}: .piignore has no !.env.example line"; exit 1; }
   [[ -f "${target}/.pi/settings.json" ]] \
     || { echo "FAIL: ${label}: missing seeded .pi/settings.json"; exit 1; }
   node -e '
@@ -650,6 +657,8 @@ _assert_pi_tree "$TARGET_CURSOR_PI" "(b) --agents=cursor,pi"
 grep -qF '${AGENT_COLLECTIONS_HOME}/.ai/prompts/public/eversis-implement.md' "${TARGET_CURSOR_PI}/.pi/prompts/eversis-implement.md" \
   || { echo "FAIL: (b) local-mode .pi/prompts SSOT pointer is not \${AGENT_COLLECTIONS_HOME}-prefixed"; exit 1; }
 _assert_selection_agents "$TARGET_CURSOR_PI" '["cursor","pi"]' "(b) --agents=cursor,pi"
+grep -qxF '.pi/' "${TARGET_CURSOR_PI}/.cursorignore" \
+  || { echo "FAIL: (b) .cursorignore does not exclude .pi/"; exit 1; }
 
 # (c) re-run with --agents=cursor prunes Pi generated files only.
 mkdir -p "${TARGET_CURSOR_PI}/.pi/prompts" "${TARGET_CURSOR_PI}/.pi/skills/my-team-skill"
@@ -678,6 +687,10 @@ bash "${ROOT}/scripts/setup-agent-collections.sh" \
   && { echo "FAIL: (c) .pi/extensions/eversis-process-rules.ts survived Pi deselect"; exit 1; }
 [[ -e "${TARGET_CURSOR_PI}/.pi/extensions/eversis-review.ts" ]] \
   && { echo "FAIL: (c) .pi/extensions/eversis-review.ts survived Pi deselect"; exit 1; }
+[[ -e "${TARGET_CURSOR_PI}/.pi/extensions/eversis-file-exclusions.ts" ]] \
+  && { echo "FAIL: (c) .pi/extensions/eversis-file-exclusions.ts survived Pi deselect"; exit 1; }
+# .piignore is the person's file and stays after a Pi deselect.
+[[ -f "${TARGET_CURSOR_PI}/.piignore" ]] || { echo "FAIL: (c) Pi deselect removed .piignore"; exit 1; }
 [[ -e "${TARGET_CURSOR_PI}/.pi/eversis-state" ]] \
   && { echo "FAIL: (c) .pi/eversis-state/ survived Pi deselect"; exit 1; }
 grep -lF "$PI_MARKER" "${TARGET_CURSOR_PI}/.pi/prompts"/*.md >/dev/null 2>&1 \

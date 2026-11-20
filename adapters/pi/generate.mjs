@@ -17,6 +17,10 @@
  *   .pi/extensions/eversis-review.ts            eversis_independent_review tool: runs the
  *                                               review in a separate Pi session;
  *                                               copied unchanged
+ *   .pi/extensions/eversis-file-exclusions.ts   enforces <root>/.piignore in Pi's tools
+ *                                               (blocks reads/writes, filters search
+ *                                               results, guards .piignore);
+ *                                               copied unchanged
  *   .pi/settings.json                           seeded once when absent (consumer-owned after)
  *
  * Framework skills (.ai/skills/eversis-*) are NOT emitted here — the installer
@@ -83,6 +87,7 @@ const SKILLS_DIR_REL = ".pi/skills";
 const EXTENSION_REL = ".pi/extensions/eversis-context-budget.ts";
 const PROCESS_RULES_EXTENSION_REL = ".pi/extensions/eversis-process-rules.ts";
 const REVIEW_EXTENSION_REL = ".pi/extensions/eversis-review.ts";
+const FILE_EXCLUSIONS_EXTENSION_REL = ".pi/extensions/eversis-file-exclusions.ts";
 const SETTINGS_REL = ".pi/settings.json";
 const STACK_OVERLAY_REL = ".cursor/rules/eversis-project-stack.mdc";
 const STACK_TEMPLATE_REL = "templates/eversis-project-stack.example.mdc";
@@ -131,6 +136,7 @@ const DENY_PATH = path.join(ADAPTER_DIR, "..", "claude", "command-deny.yaml");
 const EXTENSION_ASSET = path.join(ADAPTER_DIR, "assets", "eversis-context-budget.ts");
 const PROCESS_RULES_ASSET = path.join(ADAPTER_DIR, "assets", "eversis-process-rules.ts");
 const REVIEW_ASSET = path.join(ADAPTER_DIR, "assets", "eversis-review.ts");
+const FILE_EXCLUSIONS_ASSET = path.join(ADAPTER_DIR, "assets", "eversis-file-exclusions.ts");
 const SETTINGS_ASSET = path.join(ADAPTER_DIR, "assets", "settings.json");
 
 function fail(message) {
@@ -909,6 +915,10 @@ function generate(repoRoot, outRoot, frameworkPrefix, check) {
   emitter.emit(PROCESS_RULES_EXTENSION_REL, processRulesExtension);
   const reviewSource = normalizeNewlines(readFileOrFail(REVIEW_ASSET, "review extension asset"));
   emitter.emit(REVIEW_EXTENSION_REL, `${GENERATED_MARKER_TS}\n${reviewSource}`);
+  const fileExclusionsSource = normalizeNewlines(
+    readFileOrFail(FILE_EXCLUSIONS_ASSET, "file-exclusions extension asset"),
+  );
+  emitter.emit(FILE_EXCLUSIONS_EXTENSION_REL, `${GENERATED_MARKER_TS}\n${fileExclusionsSource}`);
 
   // 5. Orphans, then the consumer-owned settings seed.
   cleanupOrphans(targetRoot, emitter, promptIds, skillIds);
@@ -945,7 +955,7 @@ function main() {
 
   const removed = emitter.written.filter((w) => w.startsWith("removed "));
   console.log(
-    `generated Pi adapter: ${promptCount} prompt(s), ${skillCount} role skill(s), APPEND_SYSTEM.md, context-budget, process-rules and review extensions${seeded ? ", settings.json (seeded)" : ""}`,
+    `generated Pi adapter: ${promptCount} prompt(s), ${skillCount} role skill(s), APPEND_SYSTEM.md, context-budget, process-rules, review and file-exclusions extensions${seeded ? ", settings.json (seeded)" : ""}`,
   );
   if (removed.length > 0) {
     console.log(`removed ${removed.length} orphan generated file(s):`);

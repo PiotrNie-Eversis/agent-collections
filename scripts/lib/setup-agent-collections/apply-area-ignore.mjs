@@ -72,6 +72,9 @@ const targets = [];
 if (agentSet.has('cursor')) targets.push('.cursorignore');
 if (agentSet.has('claude')) targets.push('.claudeignore');
 if (agentSet.has('opencode')) targets.push('.opencodeignore');
+// Pi reads .piignore through the generated eversis-file-exclusions extension,
+// so area profiles apply to Pi too.
+if (agentSet.has('pi')) targets.push('.piignore');
 
 for (const name of targets) {
   const dst = path.join(target, name);

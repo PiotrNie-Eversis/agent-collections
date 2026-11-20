@@ -127,6 +127,48 @@ else
   _pass "no double-slash glob in permissions.deny"
 fi
 
+# Case 5b: the extended shared classes become deny globs; the
+# "!.env.example" negation is skipped, so Claude Code keeps denying
+# .env.example through ".env.*" (permissions.deny has no exception) and no glob contains "!".
+cat > "${TARGET_DIR}/.claudeignore" <<'EOF'
+package-lock.json
+logs/
+*.pdf
+.env.*
+!.env.example
+EOF
+merge_claude_settings
+if grep -qF 'Read(./**/package-lock.json)' "$DENY_JSON" && \
+   grep -qF 'Read(./**/logs/**)' "$DENY_JSON" && \
+   grep -qF 'Read(./**/*.pdf)' "$DENY_JSON" && \
+   grep -qF 'Read(./**/.env.*)' "$DENY_JSON"; then
+  _pass "Extended shared classes (lockfile, logs/, *.pdf, .env.*) produce deny globs"
+else
+  _fail "Extended shared classes (lockfile, logs/, *.pdf, .env.*) produce deny globs"
+fi
+_deny_with_bang() {
+  node -e 'const j=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")); console.log(((j.permissions||{}).deny||[]).filter((d)=>d.includes("!")).length)' "$DENY_JSON"
+}
+if [[ "$(_deny_with_bang)" == "0" ]]; then
+  _pass "negation lines produce no deny entry containing \"!\""
+else
+  _fail "negation lines produce no deny entry containing \"!\" (got $(_deny_with_bang))"
+fi
+
+# Case 5c (exact re-allow rule): after a person's "!*.pdf", the ignore merge
+# drops "*.pdf" from the merged .claudeignore, so no *.pdf deny glob is made.
+printf '!*.pdf\n' > "${TARGET_DIR}/.claudeignore"
+node "${LIB_DIR}/merge-ignore-triad.mjs" --home "$REPO_ROOT" --target "$TARGET_DIR" --agents claude >/dev/null
+merge_claude_settings
+if ! grep -qF 'Read(./**/package-lock.json)' "$DENY_JSON"; then
+  _fail "merged .claudeignore still yields the other framework deny globs"
+fi
+if grep -qF 'Read(./**/*.pdf)' "$DENY_JSON"; then
+  _fail "dropped *.pdf class produces no Read(./**/*.pdf) deny glob"
+else
+  _pass "dropped *.pdf class produces no Read(./**/*.pdf) deny glob"
+fi
+
 # Case 6: preserve mode unions catalog ids already in .mcp.json into
 # enabledMcpjsonServers (selection order first); non-catalog ids are ignored.
 cat > "${TARGET_DIR}/.mcp.json" <<'EOF'

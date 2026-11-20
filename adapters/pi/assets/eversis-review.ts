@@ -17,6 +17,8 @@
  *   repository through its own tools;
  * - loads no extensions except the sibling eversis-process-rules.ts (by path),
  *   so the review tool is never registered in the child (no recursion);
+ *   it also loads the sibling eversis-file-exclusions.ts (by path), so the
+ *   review session cannot read files that .piignore excludes either;
  * - has the `edit` and `write` tools removed, and an inline tool_call guard
  *   blocks `bash` commands that a short pattern list flags as writing. This is
  *   edit-restricted, not read-only: `bash` still runs tests, and a determined
@@ -60,6 +62,7 @@ export const START_NOTICE =
   "Independent review: running in a separate Pi session — this uses extra tokens.";
 
 const PROCESS_RULES_FILE = "eversis-process-rules.ts";
+const FILE_EXCLUSIONS_FILE = "eversis-file-exclusions.ts";
 const SPECS_PREFIX = "docs/specs/";
 const KEY_RE = /^[A-Za-z][A-Za-z0-9]*-\d+$/;
 const MAX_KEY_LENGTH = 64;
@@ -458,6 +461,8 @@ export interface ReviewConfig {
   loadSdk: () => Promise<PiSdk>;
   /** Absolute path of eversis-process-rules.ts for the child. */
   processRulesPath: string;
+  /** Absolute path of eversis-file-exclusions.ts for the child (loaded after process rules). */
+  fileExclusionsPath: string;
 }
 
 type ToolResult = { content: Array<{ type: "text"; text: string }>; details: Record<string, unknown>; isError?: boolean };
@@ -517,7 +522,7 @@ export function register(pi: ExtensionAPI, config: ReviewConfig): void {
           thinkingLevel: ctx.thinkingLevel,
           prompt: buildReviewPrompt(reviewParams),
           excludeTools: EXCLUDED_TOOLS,
-          extensionPaths: [config.processRulesPath],
+          extensionPaths: [config.processRulesPath, config.fileExclusionsPath],
           guard: isWritingCommand,
           signal: signal ?? ctx.signal,
           onProgress: onUpdate ? (text) => onUpdate(textResult(text, {})) : undefined,
@@ -543,5 +548,7 @@ export default function eversisReview(pi: ExtensionAPI): void {
     loadSdk: async () => (await import("@earendil-works/pi-coding-agent")) as unknown as PiSdk,
     // The child loads the process-rules extension that sits beside this file.
     processRulesPath: path.join(path.dirname(fileURLToPath(import.meta.url)), PROCESS_RULES_FILE),
+    // The child also loads the file-exclusions extension that sits beside this file.
+    fileExclusionsPath: path.join(path.dirname(fileURLToPath(import.meta.url)), FILE_EXCLUSIONS_FILE),
   });
 }

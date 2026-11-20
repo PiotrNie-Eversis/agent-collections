@@ -77,6 +77,14 @@ Each stage shows what the process does and which Claude Code tools do the work. 
 
 These files are generated. Do not edit them by hand: the next sync overwrites them.
 
+### Files kept out of reach
+
+The installer also writes `.claudeignore` (gitignore syntax) and turns its lines into `Read(...)` entries in `permissions.deny` in `.claude/settings.json` (the list of reads Claude Code refuses). The same shared list keeps lockfiles, build output, logs, video, audio, archives, PDFs, source maps, minified files and secrets out of reach in Cursor, OpenCode and Pi. Images stay readable.
+
+- **`.env.example` stays denied.** `permissions.deny` is a flat list with no exceptions, so the `!.env.example` line is skipped and `.env.*` still covers it. The other agents can read `.env.example`.
+- **pdf-reader is not restricted by path.** `permissions.deny` cannot limit an MCP tool (a tool that an MCP server provides) by path, so the pdf-reader MCP can read any project file, `.env` included. Enable it only if that is acceptable. A follow-up that limits pdf-reader to document folders is proposed.
+- **Re-allowing a class.** Add the exact negation of a framework line (for example `!*.pdf`) to your own lines in `.claudeignore`, outside the framework block, and re-run the installer. The framework line then leaves the merged file, and no deny entry is written for it. Add the same line to the other installed agents' ignore files (`.cursorignore`, `.opencodeignore`, `.piignore`) to keep them aligned. A narrower re-allow, such as a single folder, does not win.
+
 ## Role subagents {#role-subagents}
 
 A subagent is a separate Claude Code worker with its own context that the main session hands one job to. The framework installs three, so research, planning and review each start from the right instructions instead of from memory or an old file:

@@ -21,9 +21,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Migration
+
+- **Shared exclusion list grows for every agent (AC-113)** — after the upgrade, Cursor, Claude Code, OpenCode and Pi also exclude lockfiles (`package-lock.json`, `yarn.lock`, `pnpm-lock.yaml`, …), more build folders (`out/`, `target/`, `.turbo/`, `.cache/`), logs (`*.log`, `logs/`), video, audio, PDFs and archives, source maps and minified files, and more key files (`*.p12`, `*.pfx`, `id_rsa*`). Claude Code now denies reading them (for example `package-lock.json`) through `permissions.deny`. Images (`.png`, `.jpg`, …) stay readable, so UI verification screenshots are not affected.
+  - **PDFs:** read them through the pdf-reader MCP (`--mcp-servers …,pdf-reader`). In Pi the block reason points there, and pdf-reader calls are checked against the list. In Claude Code and Cursor, pdf-reader is not restricted by path and can read any project file, `.env` included; enable it there only if that is acceptable.
+  - **Keeping a class readable:** add its exact negation (for example `!*.pdf` or `!package-lock.json`) to your own lines, outside the framework block, in each installed agent's ignore file (`.cursorignore`, `.claudeignore`, `.opencodeignore`, `.piignore`), then re-run the installer. It works for every agent, Claude Code included, but only for the agents whose file holds the line. A narrower re-allow (a single folder) does not win against the framework block.
+  - `.env.example` becomes readable for every agent except Claude Code, whose deny list has no exceptions.
+  - Pi now applies area-profile excludes through `.piignore`.
+
+### Added
+
+- **Pi keeps files out of reach (AC-113)** — a Pi install writes `.piignore`, the fourth ignore file next to `.cursorignore`, `.claudeignore` and `.opencodeignore`, with the same shared section (a drift test keeps it identical) and your own lines kept on every run. The generated extension `.pi/extensions/eversis-file-exclusions.ts` enforces it: excluded paths are blocked in `read`, `edit`, `write` and explicit `grep` / `ls` paths and hidden from `grep` / `find` / `ls` results; PDF reads are redirected to the pdf-reader MCP, and pdf-reader calls (also from codemode) are checked against the list; the agent cannot edit `.piignore` or the framework extensions; common shell reads such as `cat .env` are blocked by a heuristic (`EVERSIS_FILE_EXCLUSIONS=warn` turns only that check into a notice). The independent review session loads the same extension. The Pi guide adds a canary check, troubleshooting and how to limit shell access (Pi has no approval mode).
+
 ### Changed
 
 - **Shorter guided release preview (AC-237)** — the dry run of `npm run release:master` now shows every commit it copies plus one line with the count of skipped commits per reason (for example `68 work-only, 2 already on master`), and the list is not repeated after the confirm; `npm run release:master -- --verbose` shows the full list. Both release scripts also accept a bare `--`, `release:version --dry-run` says the site changelog "would be regenerated", "non breaking" (with a space) no longer counts as breaking, and a failed tag lookup in the copy-mode preview now ends "Nothing written."
+
+### Fixed
+
+- **Pi deselect removes the file-exclusion extension (AC-113)** — re-running the installer without `pi` now also removes `.pi/extensions/eversis-file-exclusions.ts`, and the summary names it; `.piignore` stays, like the other ignore files.
 
 ## [0.2.0] — 2026-11-20
 

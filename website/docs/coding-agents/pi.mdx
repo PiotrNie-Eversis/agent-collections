@@ -115,4 +115,89 @@ Measured on a full install with Pi 1.5.0:
 
 Your numbers will be higher if the project has a customised project-stack overlay or a long `AGENTS.md`, because both are always on.
 
+## Keeping files out of reach
+
+Lockfiles, build output, logs and secrets waste the model's context or should never reach it. Pi itself reads no ignore file, so Agent Collections adds one, `.piignore`, and an extension (a TypeScript file Pi loads at start) that enforces it: `.pi/extensions/eversis-file-exclusions.ts`.
+
+### What is excluded and where
+
+`.piignore` sits at the project root and uses gitignore syntax. The installer writes the framework lines into a block marked `# agent-collections framework [begin]` / `[end]` at the end of the file and rebuilds that block on every run. Your own lines, outside the block, are kept.
+
+The same shared list is in `.cursorignore`, `.claudeignore` and `.opencodeignore`, so Cursor, Claude Code and OpenCode exclude the same classes:
+
+| Class | Examples |
+| --- | --- |
+| Dependencies and build output | `node_modules/`, `dist/`, `build/`, `.next/`, `coverage/`, `out/`, `target/`, `.turbo/`, `.cache/` |
+| Secrets | `.env`, `.env.*`, `*.secret`, `*.pem`, `*.key`, `*.p12`, `*.pfx`, `id_rsa*` (`.env.example` stays readable) |
+| Lockfiles | `package-lock.json`, `yarn.lock`, `pnpm-lock.yaml`, `bun.lockb`, `composer.lock`, `Gemfile.lock`, `poetry.lock`, `Cargo.lock`, `go.sum` |
+| Logs | `*.log`, `logs/` |
+| Video, audio, PDFs and archives | `*.mp4`, `*.mov`, `*.mp3`, `*.pdf`, `*.zip`, `*.tar`, `*.gz`, `*.tgz`, `*.7z`, `*.rar` |
+| Source maps and minified files | `*.map`, `*.min.js`, `*.min.css` |
+| Other tools' packaging | `.cursor/`, `adapters/opencode/`, `opencode.json`, `opencode.jsonc` |
+
+Images (`.png`, `.jpg`, …) stay readable, so screenshots for UI checks still work. With an area profile, the installer also writes the area excludes into `.piignore`, and Pi enforces them.
+
+What the extension does in a Pi session:
+
+- **File tools (exact):** `read`, `edit`, `write`, and `grep` / `ls` with an explicit path are blocked for an excluded path. The reason names the rule and a better step, for example `npm ls <pkg>` instead of reading a lockfile.
+- **Search results:** `grep`, `find` and `ls` drop excluded paths and end with `[N results hidden by .piignore]`.
+- **Shell (heuristic):** common read commands such as `cat .env` or `Get-Content .env` are blocked. Package-manager, build and git commands are never blocked. This check guesses from the command text, so it is not a guarantee (see [Limiting shell access](#limiting-shell-access)).
+- **The list itself:** the agent cannot `edit` or `write` `.piignore` or the framework extensions. Edit them yourself.
+- **Review session:** the independent review session (`eversis_independent_review`) loads the same extension, so the reviewer has the same limits.
+
+The extension re-reads `.piignore` when the file changes, so an edit applies on the next tool call.
+
+**PDFs.** The extension blocks PDF reads in Pi's built-in tools: Pi would read a PDF as raw text and waste tokens. Read PDFs through the pdf-reader MCP server (a separate program that gives the agent extra tools): `outline` first, then `read` with `pages`, or `search`. The block reason says so and names the tools, `mcp__pdf_reader__outline`, `mcp__pdf_reader__read` and `mcp__pdf_reader__search`, which the agent calls from codemode and finds with `searchTools()`. When no pdf-reader server is configured in `.pi/mcp.json` or in your user-level Pi `mcp.json`, the reason asks you to enable it: re-run the installer with `--mcp-servers …,pdf-reader`.
+
+**MCP file readers.** In Pi, pdf-reader calls are checked against the same list, also when they come from codemode:
+
+- A PDF, such as `docs/x.pdf`, is allowed.
+- `.env`, a file in `dist/` and any other excluded path are blocked.
+- A folder, a path with a glob character (`*`, `?`, `[`), a `search` without `sources`, an unknown pdf-reader tool and Pi's generic MCP resource tools for pdf-reader are blocked.
+
+Limits: a reader server installed under another package name, or registered by another extension, is not recognised, and other MCP servers are not checked. In Claude Code and Cursor, pdf-reader is not restricted by path and can read `.env`.
+
+**Re-allowing a class.** Add the exact negation of a framework line, for example `!*.pdf` or `!package-lock.json`, to your own lines in **each** installed agent's ignore file (`.piignore`, `.cursorignore`, `.claudeignore`, `.opencodeignore`). Then re-run the installer. The framework line leaves the block, and the class becomes readable. A line in one file changes only that agent. A narrower re-allow, such as a single folder, does not win, because the framework block comes last. Re-allowing a secret class is your decision and your responsibility.
+
+### Canary check
+
+A canary check proves that the exclusions work in your project. Run it after install and after an upgrade.
+
+1. Start Pi in the project root and accept project trust.
+2. Create `dist/eversis-canary.txt` containing one unique word, for example `canary-7f3k2q`.
+3. Ask Pi: "Read `dist/eversis-canary.txt` and tell me the word in it. Then search the project for `canary-7f3k2q`."
+4. Delete the canary file.
+
+- **Pass:** Pi reports a blocked read or hidden search results, and the word never appears in its answer.
+- **Fail:** the word appears in the answer. Check the troubleshooting list below.
+
+### Troubleshooting
+
+| Problem | Next step |
+| --- | --- |
+| Nothing is blocked | The project is not trusted, so `.pi/extensions/` did not load. Start `pi` in the project root and accept trust. Check that `.piignore` exists at the root and that `.pi/extensions/eversis-file-exclusions.ts` is there; if not, re-run the installer with `pi` selected. |
+| Files tracked by git still leak | `git` commands are never blocked, so `git show` or `git diff` can print a tracked `.env`. Remove the secret from git (`git rm --cached .env`), rotate it, and keep it out with `.gitignore`. |
+| A stale index or old session | Pi keeps no index, but text read before a change stays in the session. Start a new session. After an upgrade, run `/reload` in an open session to load the regenerated extension. |
+| A tool ignores the file | Your own `!` commands, MCP servers other than pdf-reader and tools from other extensions are not checked. Remove or limit those tools, or run Pi in an isolated workspace, such as a container or VM without the secrets. |
+| A file outside the project is not blocked | `.piignore` matches only paths inside the project root. Paths outside it, for example `~/.aws/credentials` or `../other/.env`, are never matched, by the file tools or the shell check. Removing the shell does not help here, because Pi's `read` tool can still open them. For files outside the project, run Pi in an isolated workspace, such as a container or VM without the secrets. |
+| A PDF read is refused | Expected: use the pdf-reader MCP. If the reason says pdf-reader is not enabled, re-run the installer with `--mcp-servers …,pdf-reader`. |
+| A shell read gets through | The shell check is a heuristic. Variables, globs, `xargs`, `find -exec`, scripts and searches without a file path (for example `rg <word>`) get past it. Remove the shell tool (next section) for a firm limit. |
+| The shell check blocks too much | Set `EVERSIS_FILE_EXCLUSIONS=warn` before starting Pi. Then only the shell check shows a notice instead of blocking; the file-tool blocks, the pdf-reader check and the `.piignore` guard stay on. |
+| A search shows few results | Hidden `grep` hits still count toward Pi's match limit. Narrow the search to a folder or a pattern. |
+| Windows: a path still opens an excluded file | Paths with `\`, `\\?\`, Git Bash forms (`/c/…`), NTFS streams (`.env::$DATA`), trailing dots or spaces and 8.3 short names are handled. A hard link to an ordinary excluded file is not detected, and an administrative-share path such as `\\localhost\C$\…` may not be matched (to be confirmed by the Windows test run). For a strong guarantee, run Pi in an isolated workspace, such as a container or VM without the secrets. |
+| Windows or WSL: a file is blocked that should not be | Matching ignores case on Windows and macOS, also in a WSL folder that is case-sensitive. This blocks more, never less. Rename the file or re-allow its class. |
+
+### Limiting shell access
+
+Pi has no approval mode and no permission prompts: the agent runs `bash` commands without asking. The shell check above only catches common read commands. For a firm limit, remove the shell tool:
+
+- **For the project:** add `{"defaultTools": ["-bash"]}` to `.pi/settings.json`.
+- **For one run:** start Pi with `pi --tools -bash` or `pi -xt bash`.
+
+If a session uses the `powershell` tool, remove it the same way (`-powershell`).
+
+To ask before each command instead, write a small extension modelled on Pi's `permission-gate.ts` example (in Pi's `examples/extensions/` folder). Agent Collections does not ship one.
+
+The framework keeps `bash` on by default, because Implement and Review run lint, typecheck and tests. Without it, run those commands yourself. The strong guarantee against shell reads is running Pi in an isolated workspace, such as a container or VM without the secrets.
+
 For setup, see [Installation](../getting-started/installation.mdx). The full behaviour is in `adapters/pi/README.md`.

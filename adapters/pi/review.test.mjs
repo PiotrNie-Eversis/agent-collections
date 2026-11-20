@@ -32,6 +32,7 @@ const {
 } = await import("./assets/eversis-review.ts");
 
 const PROCESS_RULES_PATH = "/project/.pi/extensions/eversis-process-rules.ts";
+const FILE_EXCLUSIONS_PATH = "/project/.pi/extensions/eversis-file-exclusions.ts";
 const PARENT_MARKER = "PARENT-CONVERSATION-MARKER-91c2";
 const PASS_TEXT = "PASS\n\n- every DoD box verified";
 const BLOCKER_TEXT = "BLOCKER\n\n1. tests fail in adapters/pi/review.test.mjs\n\nSUGGESTION\n\n- rename x";
@@ -152,6 +153,7 @@ function setup(sdkOptions = {}, { loadSdk } = {}) {
           return fake.sdk;
         }),
       processRulesPath: PROCESS_RULES_PATH,
+      fileExclusionsPath: FILE_EXCLUSIONS_PATH,
     },
   );
   const { root } = project();
@@ -245,13 +247,13 @@ test("no UI: no notice and no crash", async () => {
   assert.deepEqual(s.notices, []);
 });
 
-test("child session: in memory, no extensions but process rules, edit/write excluded, parent model", async () => {
+test("child session: in memory, no extensions but process rules and file exclusions, edit/write excluded, parent model", async () => {
   const s = setup();
   await s.run({ key: "PROJ-1", specFolder: "docs/specs/proj-1-topic" });
   assert.equal(s.calls.loaders.length, 1);
   const loader = s.calls.loaders[0];
   assert.equal(loader.noExtensions, true);
-  assert.deepEqual(loader.additionalExtensionPaths, [PROCESS_RULES_PATH]);
+  assert.deepEqual(loader.additionalExtensionPaths, [PROCESS_RULES_PATH, FILE_EXCLUSIONS_PATH]);
   assert.equal(loader.agentDir, "/home/user/.pi/agent", "agent folder from the SDK, not hard-coded");
   assert.equal(loader.cwd, s.root);
   assert.equal(loader.extensionFactories.length, 1);
@@ -545,4 +547,11 @@ test("formatReviewFailure never carries the independent label, even when the rea
 test("formatReviewResult: label, text, usage", () => {
   const text = formatReviewResult({ text: "PASS", tokens: { input: 1, output: 2, cacheRead: 0, cacheWrite: 0 }, toolCalls: 0 });
   assert.equal(text, `${INDEPENDENT_LABEL}\n\nPASS\n\nReview usage: 1 in / 2 out tokens, 0 tool calls (separate session)`);
+});
+
+test("child session loads the process-rules path, then the file-exclusions path", async () => {
+  const s = setup();
+  await s.run({ key: "PROJ-1" });
+  const loader = s.calls.loaders[0];
+  assert.deepEqual(loader.additionalExtensionPaths, [PROCESS_RULES_PATH, FILE_EXCLUSIONS_PATH]);
 });
