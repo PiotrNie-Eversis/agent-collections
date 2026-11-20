@@ -13,7 +13,14 @@
  *   2. git fetch origin, then stop when local develop or master differs from
  *      origin (an unpushed or stale develop would be released by mistake);
  *   3. show the dry run (the commits to copy or skip, or the snapshot diff);
- *   4. ask before writing to local master;
+ *      in copy mode every "copy" line is shown, while the "skip" lines are
+ *      replaced by one "skipped N commit(s): …" count line by reason
+ *      (--verbose shows the full list instead);
+ *   4. ask before writing to local master; after writing, only the status
+ *      lines of release-to-master.sh are shown ("… is now …", "Review:",
+ *      "Publish:"), not the list again, followed by git log --stat of the
+ *      commits written. Errors and stops of release-to-master.sh (stderr)
+ *      are always shown in full;
  *   5. ask before git push origin master.
  *
  * Version tags. A release that carries "chore(release): X.Y.Z" commits (made
@@ -48,17 +55,21 @@
  * resolves there), but step 1 makes it run only from develop or a feature branch.
  *
  * Usage (repo root, any branch except master):
- *   node scripts/release-master.mjs [--dry-run] [--yes] [--snapshot [--allow-diverged]]
+ *   node scripts/release-master.mjs [--dry-run] [--yes] [--verbose] [--snapshot [--allow-diverged]]
  *   npm run release:master -- [same options]
  *
  *   --dry-run         Fetch, check and show what the release would change (and the
  *                     tags it would make); write nothing.
  *   --yes             Do not ask; write the release to master, push, and create and
  *                     push the version tags.
+ *   --verbose         Show the full dry run of release-to-master.sh, with every
+ *                     skipped commit (step 3). Not passed to release-to-master.sh;
+ *                     no effect on the snapshot diff (it has no per-commit list).
  *   --snapshot        Passed to release-to-master.sh (one filtered snapshot commit
  *                     instead of copying commits; repair mode).
  *   --allow-diverged  Passed to release-to-master.sh; only with --snapshot
  *                     (overwrite master-only commits).
+ *   --                A bare "--" is ignored; the options after it are read as usual.
  *
  * Stdlib only. Exit codes: 0 done or nothing to release, 1 stopped or failed.
  */
@@ -97,13 +108,70 @@ function git(args, { allowFailure = false } = {}) {
   return r.status === 0 ? r.stdout.trim() : null;
 }
 
-/** Runs release-to-master.sh, echoes its output and returns it. */
-function runRelease(extraArgs) {
+/**
+ * Runs release-to-master.sh, echoes its output and returns it. The returned
+ * text is always the full stdout; show (default: the full stdout) chooses
+ * what is printed of it. stderr is always printed in full.
+ */
+function runRelease(extraArgs, show = (text) => text) {
   const r = spawnSync("bash", ["scripts/release-to-master.sh", ...extraArgs], { encoding: "utf8" });
-  if (r.stdout) process.stdout.write(r.stdout);
+  const shown = r.stdout ? show(r.stdout) : "";
+  if (shown) process.stdout.write(shown);
   if (r.stderr) process.stderr.write(r.stderr);
   if (r.status !== 0) fail(`release-to-master.sh exited with ${r.status}.`);
   return r.stdout;
+}
+
+/**
+ * Short dry run for the screen: every line as given, except the indented
+ * "  skip (<reason>) <short> <subject>" lines, which become one
+ * "  skipped N commit(s): n1 reason1, n2 reason2 (--verbose lists them)" line
+ * where the list ends (before the next non-indented line, or at the end).
+ * Reasons keep the order of first appearance; no line when nothing was skipped.
+ */
+export function summarizePreview(previewText) {
+  const trailingNewline = previewText.endsWith("\n");
+  const lines = (trailingNewline ? previewText.slice(0, -1) : previewText).split("\n");
+  const out = [];
+  let counts = new Map();
+  const flush = () => {
+    if (counts.size === 0) return;
+    let total = 0;
+    const parts = [];
+    for (const [reason, n] of counts) {
+      total += n;
+      parts.push(`${n} ${reason}`);
+    }
+    out.push(`  skipped ${total} commit(s): ${parts.join(", ")} (--verbose lists them)`);
+    counts = new Map();
+  };
+  for (const line of lines) {
+    const m = /^ {2}skip \(([^)]*)\) /.exec(line);
+    if (m) {
+      counts.set(m[1], (counts.get(m[1]) || 0) + 1);
+      continue;
+    }
+    if (!/^\s/.test(line)) flush();
+    out.push(line);
+  }
+  flush();
+  return out.join("\n") + (trailingNewline ? "\n" : "");
+}
+
+/**
+ * Status lines of a real run of release-to-master.sh: the non-indented lines
+ * without the list heading ("… → master (copy mode, base …):" or
+ * "… → master (changes vs current master):"), so the per-commit list and the
+ * snapshot diff already shown in the dry run are not repeated.
+ */
+export function statusLinesOnly(outputText) {
+  const heading =
+    /^release-to-master: \S+@\S+ → \S+ \((copy mode, base \S+@\S+ from release \S+|changes vs current \S+)\):$/;
+  const trailingNewline = outputText.endsWith("\n");
+  const kept = (trailingNewline ? outputText.slice(0, -1) : outputText)
+    .split("\n")
+    .filter((line) => line !== "" && !/^\s/.test(line) && !heading.test(line));
+  return kept.length > 0 ? `${kept.join("\n")}\n` : "";
 }
 
 /** Version commits in a copy-mode dry run: "  copy <short> chore(release): X.Y.Z" lines as { short, version }. */
@@ -251,19 +319,22 @@ async function confirm(question, assumeYes) {
 }
 
 function parseArgs(argv) {
-  const opts = { dryRun: false, yes: false, snapshot: false, allowDiverged: false };
+  const opts = { dryRun: false, yes: false, verbose: false, snapshot: false, allowDiverged: false };
   for (const arg of argv) {
+    if (arg === "--") continue;
     if (arg === "--dry-run") opts.dryRun = true;
     else if (arg === "--yes") opts.yes = true;
+    else if (arg === "--verbose") opts.verbose = true;
     else if (arg === "--snapshot") opts.snapshot = true;
     else if (arg === "--allow-diverged") opts.allowDiverged = true;
     else if (arg === "-h" || arg === "--help") {
       console.log(
         [
-          "Usage: node scripts/release-master.mjs [--dry-run] [--yes] [--snapshot [--allow-diverged]]",
+          "Usage: node scripts/release-master.mjs [--dry-run] [--yes] [--verbose] [--snapshot [--allow-diverged]]",
           "",
           "  --dry-run         Fetch, check and show the release and the tags it would make; write nothing.",
           "  --yes             Do not ask; write, push master, create and push the version tags.",
+          "  --verbose         Show every skipped commit in the dry run (default: one count line).",
           "  --snapshot        One filtered snapshot commit instead of copying commits (repair mode).",
           "  --allow-diverged  Only with --snapshot: overwrite master-only commits.",
           "",
@@ -307,7 +378,8 @@ async function main() {
     ...(opts.snapshot ? ["--snapshot"] : []),
     ...(opts.allowDiverged ? ["--allow-diverged"] : []),
   ];
-  const preview = runRelease(["--dry-run", ...passThrough]);
+  // The full dry run is returned (tag planning reads it); the screen gets the short form unless --verbose.
+  const preview = runRelease(["--dry-run", ...passThrough], opts.verbose ? undefined : summarizePreview);
   // Match only the script's own status line, not a commit subject in the list.
   if (/^release-to-master: nothing to release\b/m.test(preview)) return;
 
@@ -338,7 +410,7 @@ async function main() {
   } else {
     planned = versionsInPreview(preview).map((v) => ({ version: v.version, label: `the copy of ${v.short}` }));
     for (const p of planned) {
-      const exists = tagExists(p.version);
+      const exists = tagExists(p.version, (cause) => `${cause} Nothing written.`);
       if (exists.local || exists.origin) {
         fail(`tag ${tagName(p.version)} already exists ${where(exists)}, but this release carries chore(release): ${p.version} again. Nothing written. Make a new version on '${SOURCE}' with npm run release:version.`);
       }
@@ -360,7 +432,8 @@ async function main() {
     return;
   }
   const before = git(["rev-parse", `refs/heads/${TARGET}`]);
-  runRelease(passThrough);
+  // The list was shown in the dry run; show only the status lines now.
+  runRelease(passThrough, statusLinesOnly);
   console.log(git(["log", "--stat", "--format=%h %s", `${before}..${TARGET}`]).split("\n").slice(0, 60).join("\n"));
 
   if (notOffered !== null) {

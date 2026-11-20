@@ -244,6 +244,14 @@ test("proposeVersion: non-breaking is not a breaking signal", () => {
   assert.equal(hasBreakingSignal("- a non-breaking fix and a breaking rename\n"), true);
 });
 
+test("proposeVersion: non breaking (with a space) is not a breaking signal", () => {
+  assert.equal(hasBreakingSignal("- a non breaking fix\n"), false);
+  assert.equal(hasBreakingSignal("- a Non Breaking fix\n"), false);
+  assert.equal(hasBreakingSignal("- breaking\n"), true);
+  assert.equal(hasBreakingSignal("- a non breaking fix and a breaking rename\n"), true);
+  assert.equal(proposeVersion("0.1.0", "### Changed\n- A non breaking change.\n"), "0.1.1");
+});
+
 test("tagName and parseReleaseSubject", () => {
   assert.equal(tagName("1.2.3"), "v1.2.3");
   assert.equal(parseReleaseSubject("chore(release): 1.2.3"), "1.2.3");
@@ -400,8 +408,17 @@ test("--dry-run prints version, tag and heading and writes nothing", () => {
   assert.match(r.stdout, /tag v0\.1\.1/);
   assert.ok(r.stdout.includes(`## [0.1.1] — ${TODAY}`));
   assert.match(r.stdout, /dry run — nothing written/);
+  assert.match(r.stdout, /website\/src\/pages\/changelog\.md would be regenerated from CHANGELOG\.md/);
   assert.equal(g(repo, "status", "--porcelain"), status);
   assert.equal(head(repo), before);
+});
+
+test("a real run says the site changelog is regenerated, without 'would be'", () => {
+  const { repo } = makeRepo();
+  const r = cli(repo, ["--yes"]);
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(r.stdout, /website\/src\/pages\/changelog\.md regenerated from CHANGELOG\.md/);
+  assert.doesNotMatch(r.stdout, /would be regenerated/);
 });
 
 test("proposal is used when no version is given (minor on Removed in 0.x)", () => {
@@ -416,6 +433,14 @@ test("a given greater version is used as is", () => {
   const r = cli(repo, ["0.5.0", "--dry-run"]);
   assert.equal(r.status, 0, r.stderr);
   assert.match(r.stdout, /new version 0\.5\.0 \(given\)/);
+});
+
+test("a bare -- is ignored and the arguments after it are read", () => {
+  const { repo } = makeRepo();
+  const r = cli(repo, ["--", "0.5.0", "--dry-run"]);
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(r.stdout, /new version 0\.5\.0 \(given\)/);
+  assert.match(r.stdout, /dry run — nothing written/);
 });
 
 // --- CLI: refusals -----------------------------------------------------------

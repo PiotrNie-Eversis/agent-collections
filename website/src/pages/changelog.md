@@ -21,6 +21,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- **Shorter guided release preview (AC-237)** — the dry run of `npm run release:master` now shows every commit it copies plus one line with the count of skipped commits per reason (for example `68 work-only, 2 already on master`), and the list is not repeated after the confirm; `npm run release:master -- --verbose` shows the full list. Both release scripts also accept a bare `--`, `release:version --dry-run` says the site changelog "would be regenerated", "non breaking" (with a space) no longer counts as breaking, and a failed tag lookup in the copy-mode preview now ends "Nothing written."
+
 ## [0.2.0] — 2026-11-20
 
 ### Migration

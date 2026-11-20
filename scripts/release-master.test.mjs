@@ -1,7 +1,8 @@
 /**
  * Tests for the version tag step of scripts/release-master.mjs.
  *
- * Unit tests run versionsInPreview() on a sample dry-run output. CLI tests run
+ * Unit tests run versionsInPreview(), summarizePreview() and statusLinesOnly()
+ * on sample outputs of release-to-master.sh. CLI tests run
  * copies of release-master.mjs, release-version.mjs, release-to-master.sh and
  * sync-changelog.mjs as child processes in throwaway git repositories under
  * the OS temp dir, each with a bare repository as origin (no network, no
@@ -19,7 +20,7 @@ import path from "node:path";
 import { after, test } from "node:test";
 import { fileURLToPath } from "node:url";
 
-import { versionsInPreview } from "./release-master.mjs";
+import { statusLinesOnly, summarizePreview, versionsInPreview } from "./release-master.mjs";
 import { parseReleaseSubject } from "./release-version.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -177,6 +178,125 @@ test("versionsInPreview lists only copied chore(release): X.Y.Z commits", () => 
   ]);
   assert.deepEqual(versionsInPreview("release-to-master: nothing to release — 'master' already has every core commit.\n"), []);
   assert.equal(parseReleaseSubject("chore(release): publish develop to master as a filtered snapshot"), null);
+});
+
+const COPY_HEADING = "release-to-master: develop@abc1234 → master (copy mode, base develop@1111111 from release 2222222):";
+
+test("summarizePreview keeps the copy lines and replaces the skip lines with one count line", () => {
+  const preview = [
+    COPY_HEADING,
+    "  skip (work-only) 3333333 docs: record plan",
+    "  copy 4444444 feat: new report",
+    "  skip (already on master) 6666666 fix: already there",
+    "  skip (work-only) 7777777 docs: record review",
+    "  skip (empty) 8888888 chore: nothing",
+    "  copy 5555555 chore(release): 1.2.3",
+    "release-to-master: dry run — 2 commit(s) would be copied; nothing written.",
+    "",
+  ].join("\n");
+  assert.equal(
+    summarizePreview(preview),
+    [
+      COPY_HEADING,
+      "  copy 4444444 feat: new report",
+      "  copy 5555555 chore(release): 1.2.3",
+      "  skipped 4 commit(s): 2 work-only, 1 already on master, 1 empty (--verbose lists them)",
+      "release-to-master: dry run — 2 commit(s) would be copied; nothing written.",
+      "",
+    ].join("\n"),
+  );
+});
+
+test("summarizePreview adds no line when nothing was skipped", () => {
+  const preview = [
+    COPY_HEADING,
+    "  copy 4444444 feat: new report",
+    "release-to-master: dry run — 1 commit(s) would be copied; nothing written.",
+    "",
+  ].join("\n");
+  assert.equal(summarizePreview(preview), preview);
+  const snapshot = [
+    "release-to-master: develop@abc1234 → master (changes vs current master):",
+    " core.txt | 2 +-",
+    " 1 file changed, 1 insertion(+), 1 deletion(-)",
+    "release-to-master: dry run — nothing written.",
+    "",
+  ].join("\n");
+  assert.equal(summarizePreview(snapshot), snapshot);
+});
+
+test("summarizePreview: only skips, then nothing to release", () => {
+  const preview = [
+    COPY_HEADING,
+    "  skip (work-only) 3333333 docs: record plan",
+    "  skip (work-only) 7777777 docs: record review",
+    "release-to-master: nothing to release — 'master' already has every core commit of develop@abc1234.",
+    "",
+  ].join("\n");
+  assert.equal(
+    summarizePreview(preview),
+    [
+      COPY_HEADING,
+      "  skipped 2 commit(s): 2 work-only (--verbose lists them)",
+      "release-to-master: nothing to release — 'master' already has every core commit of develop@abc1234.",
+      "",
+    ].join("\n"),
+  );
+});
+
+test("summarizePreview puts the count line at the end when no line follows the list", () => {
+  // A stopped preview: the list ends the stdout (the stop is on stderr).
+  const preview = [COPY_HEADING, "  copy 4444444 feat: new report", "  skip (work-only) 3333333 docs: record plan", ""].join("\n");
+  assert.equal(
+    summarizePreview(preview),
+    [COPY_HEADING, "  copy 4444444 feat: new report", "  skipped 1 commit(s): 1 work-only (--verbose lists them)", ""].join("\n"),
+  );
+  assert.equal(
+    summarizePreview(`${COPY_HEADING}\n  skip (empty) 8888888 chore: nothing`),
+    `${COPY_HEADING}\n  skipped 1 commit(s): 1 empty (--verbose lists them)`,
+  );
+});
+
+test("statusLinesOnly keeps the status lines of a copy and of a snapshot run", () => {
+  const copy = [
+    COPY_HEADING,
+    "  skip (work-only) 3333333 docs: record plan",
+    "  copy 4444444 feat: new report",
+    "release-to-master: master is now 9999999 (1 commit(s) copied from develop@abc1234).",
+    "Review:  git log --stat 111111111111..master",
+    "Publish: git push origin master",
+    "",
+  ].join("\n");
+  assert.equal(
+    statusLinesOnly(copy),
+    [
+      "release-to-master: master is now 9999999 (1 commit(s) copied from develop@abc1234).",
+      "Review:  git log --stat 111111111111..master",
+      "Publish: git push origin master",
+      "",
+    ].join("\n"),
+  );
+  const snapshot = [
+    "release-to-master: develop@abc1234 → master (changes vs current master):",
+    " core.txt | 2 +-",
+    " 1 file changed, 1 insertion(+), 1 deletion(-)",
+    "release-to-master: master is now 9999999 (release: develop@abc1234).",
+    "Review:  git show --stat master",
+    "Publish: git push origin master",
+    "",
+  ].join("\n");
+  assert.equal(
+    statusLinesOnly(snapshot),
+    [
+      "release-to-master: master is now 9999999 (release: develop@abc1234).",
+      "Review:  git show --stat master",
+      "Publish: git push origin master",
+      "",
+    ].join("\n"),
+  );
+  // Only the exact heading forms are dropped, not any line ending in ":".
+  assert.equal(statusLinesOnly("release-to-master: something else:\n"), "release-to-master: something else:\n");
+  assert.equal(statusLinesOnly(""), "");
 });
 
 // --- CLI ---------------------------------------------------------------------
@@ -378,4 +498,85 @@ test("(g) origin unreadable after the master push stops with the manual tag comm
   assert.ok(r.stderr.includes(`git tag -a v0.1.1 -m "Agent Collections 0.1.1" ${copy}`), r.stderr);
   assert.match(r.stderr, /git push origin refs\/tags\/v0\.1\.1/);
   assert.equal(localTag(repo, "v0.1.1"), false);
+});
+
+test("a bare -- is ignored and the options after it are read", () => {
+  const { repo } = makeRepo();
+  coreCommit(repo, "core v3");
+  g(repo, "push", "-q", "origin", "develop");
+  const master = rev(repo, "master");
+
+  const r = releaseMaster(repo, ["--", "--dry-run"]);
+  assert.equal(r.status, 0, `${r.stdout}\n${r.stderr}`);
+  assert.match(r.stdout, /dry run — 1 commit\(s\) would be copied; nothing written/);
+  assert.equal(rev(repo, "master"), master);
+
+  const help = releaseMaster(repo, ["--", "--help"]);
+  assert.equal(help.status, 0, help.stderr);
+  assert.match(help.stdout, /--verbose/);
+});
+
+test("a failed tag lookup in the copy-mode preview stops with 'Nothing written.'", () => {
+  const { repo, origin } = makeRepo();
+  makeVersion(repo, "0.1.1");
+  g(repo, "push", "-q", "origin", "develop");
+  assert.equal(g(repo, "ls-remote", "--tags", "origin"), "");
+  // The first read of origin (git fetch) passes; every later read fails.
+  const counter = path.join(path.dirname(origin), "reads");
+  const wrapper = path.join(path.dirname(origin), "upload-pack.sh");
+  fs.writeFileSync(
+    wrapper,
+    `#!/bin/sh\necho x >> '${counter}'\nif [ "$(wc -l < '${counter}')" -gt 1 ]; then echo "origin unreachable" >&2; exit 1; fi\nexec git-upload-pack "$@"\n`,
+    { mode: 0o755 },
+  );
+  g(repo, "config", "remote.origin.uploadpack", wrapper);
+  const master = rev(repo, "master");
+
+  const r = releaseMaster(repo, ["--yes"]);
+  assert.equal(r.status, 1, `${r.stdout}\n${r.stderr}`);
+  assert.match(r.stdout, /release-to-master: develop@[0-9a-f]+ → master \(copy mode, /);
+  assert.match(r.stderr, /git ls-remote --tags origin failed; cannot check whether v0\.1\.1 exists on origin\. Nothing written\./);
+  assert.doesNotMatch(r.stderr, /Nothing tagged/);
+  assert.equal(rev(repo, "master"), master);
+  assert.equal(localTag(repo, "v0.1.1"), false);
+});
+
+/** Commits a work-only file under docs/specs/ on develop. */
+function workOnlyCommit(repo, name) {
+  fs.mkdirSync(path.join(repo, "docs/specs/demo"), { recursive: true });
+  fs.writeFileSync(path.join(repo, "docs/specs/demo", name), `${name}\n`);
+  g(repo, "add", "docs/specs");
+  g(repo, "commit", "-q", "-m", `docs: ${name}`);
+}
+
+test("the preview shows a skipped count, --verbose the full list, and the list is shown once", () => {
+  const { repo } = makeRepo();
+  workOnlyCommit(repo, "plan.md");
+  coreCommit(repo, "core v3");
+  workOnlyCommit(repo, "review.md");
+  coreCommit(repo, "core v4");
+  g(repo, "push", "-q", "origin", "develop");
+
+  const dry = releaseMaster(repo, ["--dry-run"]);
+  assert.equal(dry.status, 0, `${dry.stdout}\n${dry.stderr}`);
+  assert.doesNotMatch(dry.stdout, /skip \(work-only\)/);
+  assert.match(dry.stdout, /^ {2}skipped 2 commit\(s\): 2 work-only \(--verbose lists them\)$/m);
+  assert.equal(dry.stdout.match(/^ {2}copy [0-9a-f]+ core: core v[34]$/gm).length, 2);
+
+  const verbose = releaseMaster(repo, ["--dry-run", "--verbose"]);
+  assert.equal(verbose.status, 0, `${verbose.stdout}\n${verbose.stderr}`);
+  assert.equal(verbose.stdout.match(/^ {2}skip \(work-only\) [0-9a-f]+ docs: /gm).length, 2);
+  assert.doesNotMatch(verbose.stdout, /skipped 2 commit\(s\)/);
+
+  const r = releaseMaster(repo, ["--yes"]);
+  assert.equal(r.status, 0, `${r.stdout}\n${r.stderr}`);
+  for (const subject of ["core v3", "core v4"]) {
+    const short = g(repo, "rev-parse", "--short", g(repo, "log", "-1", "--format=%H", `--grep=^core: ${subject}$`, "develop"));
+    assert.equal(r.stdout.split("\n").filter((line) => line === `  copy ${short} core: ${subject}`).length, 1, r.stdout);
+  }
+  assert.equal(r.stdout.match(/→ master \(copy mode, /g).length, 1, r.stdout);
+  assert.match(r.stdout, /^release-to-master: master is now [0-9a-f]+ \(2 commit\(s\) copied from develop@/m);
+  assert.match(r.stdout, /^Review: {2}git log --stat /m);
+  assert.match(r.stdout, /^Publish: git push origin master$/m);
+  assert.equal(g(repo, "show", "master:core.txt"), "core v4");
 });

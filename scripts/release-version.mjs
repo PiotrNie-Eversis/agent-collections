@@ -19,7 +19,7 @@
  *      the last version — otherwise stop) or propose one: minor while the
  *      version is 0.x, major from 1.x on, when [Unreleased] has a
  *      "### Migration" or "### Removed" heading or the word "breaking"
- *      (not "non-breaking" or "nonbreaking");
+ *      (not "non-breaking", "nonbreaking" or "non breaking");
  *      otherwise patch;
  *   6. show the version, the tag, the package.json change and the CHANGELOG
  *      change (--dry-run stops here; nothing is written);
@@ -46,6 +46,7 @@
  *   --dry-run  Run the checks and show the version and the CHANGELOG change;
  *              write nothing.
  *   --yes      Do not ask before the commit (every refusal still applies).
+ *   --         A bare "--" is ignored; the arguments after it are read as usual.
  *
  * Stdlib only. Exit codes: 0 done or dry run, 1 refused, stopped or failed.
  */
@@ -118,9 +119,9 @@ export function isUnreleasedEmpty(body) {
   return body.split(/\r?\n/).every((line) => line.trim() === "" || /^###(\s|$)/.test(line.trim()));
 }
 
-/** True when an [Unreleased] body has a "### Migration" or "### Removed" heading or the word "breaking" (not "non-breaking" / "nonbreaking"). */
+/** True when an [Unreleased] body has a "### Migration" or "### Removed" heading or the word "breaking" (not "non-breaking" / "nonbreaking" / "non breaking" — "non" then one hyphen or one whitespace character). */
 export function hasBreakingSignal(body) {
-  return /^###\s+(Migration|Removed)\s*$/m.test(body) || /(?<!\bnon-?)\bbreaking\b/i.test(body);
+  return /^###\s+(Migration|Removed)\s*$/m.test(body) || /(?<!\bnon(?:-|\s)?)\bbreaking\b/i.test(body);
 }
 
 /** Proposes the next version: minor (0.x) or major (1.x and later) on a breaking signal, else patch. */
@@ -332,6 +333,7 @@ function fail(message) {
 function parseArgs(argv) {
   const opts = { version: null, dryRun: false, yes: false };
   for (const arg of argv) {
+    if (arg === "--") continue;
     if (arg === "--dry-run") opts.dryRun = true;
     else if (arg === "--yes") opts.yes = true;
     else if (arg === "-h" || arg === "--help") {
@@ -470,7 +472,7 @@ async function main() {
   console.log("");
   console.log(`  ## [${version}] — ${date}`);
   console.log(`  (moved from [Unreleased]: ${moved.length > 0 ? moved.map((s) => `### ${s}`).join(", ") : "entries without subsections"})`);
-  console.log(`release-version: ${SITE_CHANGELOG} regenerated from ${CHANGELOG}`);
+  console.log(`release-version: ${SITE_CHANGELOG} ${opts.dryRun ? "would be regenerated" : "regenerated"} from ${CHANGELOG}`);
 
   if (opts.dryRun) {
     console.log("release-version: dry run — nothing written.");
