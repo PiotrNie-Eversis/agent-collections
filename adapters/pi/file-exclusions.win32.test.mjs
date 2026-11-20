@@ -76,9 +76,16 @@ function excluded(root, input) {
   return isExcludedPath(loadRules(root), config(root), root, input, false).excluded;
 }
 
-/** The 8.3 short form of an existing path, through cmd.exe, or null. */
+/**
+ * The 8.3 short form of an existing path, through cmd.exe, or null.
+ * windowsVerbatimArguments keeps the quotes around the path. Without it Node
+ * escapes them and cmd echoes C:"C:\...\file" instead of the short name.
+ */
 function shortPath(longPath) {
-  const res = spawnSync("cmd.exe", ["/d", "/c", `for %I in ("${longPath}") do @echo %~sI`], { encoding: "utf8" });
+  const res = spawnSync("cmd.exe", ["/d", "/c", `for %I in ("${longPath}") do @echo %~sI`], {
+    encoding: "utf8",
+    windowsVerbatimArguments: true,
+  });
   const out = res.status === 0 ? res.stdout.trim() : "";
   return out === "" ? null : out;
 }
