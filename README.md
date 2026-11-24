@@ -349,7 +349,7 @@ When moving from framework version **N** to **N+1**:
 | Mode | When to use | What to do |
 |------|-------------|------------|
 | **Local sync** | Shared checkout of this repo | Pull/check out target tag; refresh consumer via installer `--upgrade --sync` or re-link |
-| **Submodule bump** | Framework vendored as submodule | Update submodule to tag, then `setup-agent-collections.sh --upgrade --sync` |
+| **Submodule bump** | Framework vendored as submodule | Pin a release tag (`git switch --detach`) or follow `master` (`git submodule update --remote`), then run `setup-agent-collections.sh --upgrade --sync` and commit the pin. Commands: section [Keeping a team submodule pin in sync](./website/docs/getting-started/installation.mdx#keeping-a-team-submodule-pin-in-sync) of the installation guide |
 | **CLI upgrade** | Installer present | `--upgrade` reuses `.agent-collections/install-selection.json` |
 
 ### Project-owned files (never overwrite without opt-in)

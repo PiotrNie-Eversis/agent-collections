@@ -305,7 +305,7 @@ The installer reuses agents / MCP / profile / vendor / link settings from `.agen
 | --- | --- |
 | Local + symlink | Pull or check out the new version tag → `docker compose build eversis-collections` → re-run setup |
 | Local + copy | Pull + re-run with `--sync` |
-| Vendor submodule | Usually a **manual** pin bump — see [Advanced options](#advanced-options) |
+| Vendor submodule | Usually a **manual** pin bump — see [Keeping a team submodule pin in sync](#keeping-a-team-submodule-pin-in-sync) |
 | Vendor copy | Re-run with `--vendor copy --build-mcp` |
 
 ## Advanced options
@@ -317,7 +317,7 @@ Skip this section on a first install. Expand only when your team needs vendor mo
 | Mode | Flag | Notes |
 | --- | --- | --- |
 | **Local** (default) | (omit `--vendor`) | Framework stays outside the consumer repo; set `AGENT_COLLECTIONS_HOME` |
-| **Submodule** | `--vendor submodule` | Common team default — pin a specific version tag in `.gitmodules` |
+| **Submodule** | `--vendor submodule` | Common team default — pin a release tag; the parent repository records its commit |
 | **Copy** | `--vendor copy` | Tree under `vendor/agent-collections/` |
 
 **After a submodule install (teammates):** clone the app repo, then:
@@ -328,22 +328,7 @@ git submodule update --init --recursive
 
 Framework SSOT and MCP live under `vendor/agent-collections/`. Selection remains at `.agent-collections/install-selection.json`.
 
-<details>
-<summary><strong>Keeping a team submodule pin in sync</strong></summary>
-
-When the framework is vendored as a submodule, `vendor/agent-collections/` is pinned to one commit (a **SHA**). `--upgrade --sync` does **not** generally bump that pin. It only auto-aligns in a narrow case (vendored `adapters/sync.mjs` would reject a new CLI flag such as `--framework-prefix` on a **clean** vendor worktree). Otherwise bump the pin yourself:
-
-```bash
-cd vendor/agent-collections
-git fetch origin
-git checkout <new-tag-or-commit>
-cd ../..
-git add vendor/agent-collections
-```
-
-Then re-run `--upgrade --sync` (and `--build-mcp` if the MCP server itself changed).
-
-</details>
+To move the pin to a newer release, see [Keeping a team submodule pin in sync](#keeping-a-team-submodule-pin-in-sync).
 
 <details>
 <summary><strong>Full useful installer flags</strong></summary>
@@ -400,6 +385,140 @@ Only for people who edit Agent Collections itself:
 This is **not** part of the numbered happy path for installing into a consumer project.
 
 </details>
+
+### Keeping a team submodule pin in sync
+
+Your project records **one commit** (a SHA) for `vendor/agent-collections`, not a branch. This is the **pin**. The pin is not stored in `.gitmodules`.
+
+After `git submodule update`, the submodule is normally on a **detached HEAD** (a commit without a branch). This is expected. On a detached HEAD, `git pull` inside the submodule fails, and you do not need it. If you ran `git submodule add` yourself, you may still be on a local branch, where `git pull` can succeed.
+
+**Before you start**
+
+These steps are for submodule installs only. Run all commands in this section from the project root.
+
+```bash
+git submodule update --init --recursive
+git status --short
+```
+
+- If the first command fails, or `vendor/agent-collections` is empty after it, **stop**. The command can succeed without checking out the submodule. Do not run the `git -C` commands below, even when the status is empty. If the submodule is not checked out, `git -C vendor/agent-collections` commands act on your own project.
+- The first command puts the submodule back on the recorded commit. If you moved it and did not stage or commit it, move it again. The command acts on every submodule of your project, so a move in another submodule that you did not stage or commit is also reset.
+- `git status --short` must print nothing. If it shows `M` in the first column for `vendor/agent-collections` (a staged pin), use the recovery steps in the warning below. They also unstage a new pin that you staged on purpose; repeat the update afterwards. Commit or stash any other change first.
+
+Then choose one of the two styles.
+
+**Style A: pin a release**
+
+Replace `vX.Y.Z` with a release tag.
+
+```bash
+git -C vendor/agent-collections fetch origin --tags
+git -C vendor/agent-collections switch --detach vX.Y.Z
+```
+
+**Style B: follow `master`**
+
+Run this once. It writes `branch = master` to `.gitmodules`.
+
+```bash
+git submodule set-branch --branch master vendor/agent-collections
+```
+
+Run this for each update:
+
+```bash
+git submodule update --remote vendor/agent-collections
+```
+
+`git switch` needs git 2.23 or newer, `git submodule set-branch` needs git 2.22 or newer.
+
+**Next steps for both styles**
+
+If `AGENT_COLLECTIONS_HOME` is set to a folder that does not exist or is not a framework checkout, run `unset AGENT_COLLECTIONS_HOME` in this terminal first, because the installer would otherwise clone the framework into the missing folder or stop.
+
+When the MCP server itself changed, use this command **instead of** the installer command in the next block. It is the same command with `--build-mcp` added:
+
+```bash
+bash vendor/agent-collections/scripts/setup-agent-collections.sh --upgrade --sync --non-interactive --build-mcp
+```
+
+Run these commands one at a time. If the installer command fails, stop and do not run `git add -A`. Review the `git status --short` output before you run `git add -A`.
+
+```bash
+git diff --submodule
+bash vendor/agent-collections/scripts/setup-agent-collections.sh --upgrade --sync --non-interactive
+git status --short
+git add -A
+git commit -m "chore: update agent-collections"
+```
+
+The commit holds the pin, the files the sync changed and, the first time with style B, `.gitmodules`.
+
+Do not run `git submodule update` between the update and the commit. It moves the submodule back.
+
+**Does `--upgrade --sync` move the pin?** Generally not. It moves the pin only when a newer installer, launched from another checkout (for example through `$AGENT_COLLECTIONS_HOME`), needs something the pinned `adapters/sync.mjs` does not accept: the `--framework-prefix` flag, or the `pi` agent when Pi is selected. A clean submodule is then moved to the installer's commit. If the submodule has local changes, the run stops and prints recovery commands.
+
+:::warning A local branch named `origin/master`
+When the submodule has a local branch named `origin/master`, `git checkout origin/master` and `git switch origin/master`, run inside the submodule, print `refname 'origin/master' is ambiguous` and switch to that stale local branch. With `--detach` they print the same warning and land on its commit, not on the branch.
+
+To recover, run these steps in this order, from the project root. Stop if one fails.
+
+1. Drop an old pin that was already staged (needs git 2.23 or newer). This also unstages a new pin that you staged on purpose; repeat the update afterwards:
+
+   ```bash
+   git restore --staged vendor/agent-collections
+   ```
+
+2. Return to the recorded commit. If `vendor/agent-collections` is empty after this, stop; the next commands would act on your own project:
+
+   ```bash
+   git submodule update --init --recursive
+   ```
+
+3. List the branches. The local branch shows as `origin/master`, the real remote one as `remotes/origin/master`. Without a local `origin/master` there is nothing to delete; skip steps 4-6 and update as above.
+
+   ```bash
+   git -C vendor/agent-collections branch -a
+   ```
+
+4. List the commits that only the local branch has. The full ref names are needed, because the short name is ambiguous here too. Continue only when this prints nothing. If it lists commits, keep the branch, skip the deletion and go to "Then update as above"; both update styles in this section still work with it present, as long as you do not use the short name `origin/master`.
+
+   ```bash
+   git -C vendor/agent-collections log --oneline refs/heads/origin/master --not refs/remotes/origin/master
+   ```
+
+5. Detach, because a checked-out branch cannot be deleted. This has no effect when the submodule is already detached:
+
+   ```bash
+   git -C vendor/agent-collections switch --detach
+   ```
+
+6. Delete the local branch:
+
+   ```bash
+   git -C vendor/agent-collections branch -D origin/master
+   ```
+
+Then update as above.
+:::
+
+**What teammates get**
+
+After cloning, and after every pull that changes the pin, teammates run:
+
+```bash
+git submodule update --init --recursive
+```
+
+It checks out the commit the project records, not the newest `master`. This is also true when `.gitmodules` has `branch = master`.
+
+The pin changes only when someone commits a different one, and that can happen by accident. After a pull without this command, `git status --short` shows:
+
+```text
+ M vendor/agent-collections
+```
+
+`git add -A` with a commit then puts the old pin back for everyone. If you see that line and did not update the submodule yourself, run `git submodule update --init --recursive`; do not commit it. If the old pin is already staged (`M` in the first column), use steps 1 and 2 of the recovery in the warning.
 
 ### Seed existing project knowledge (optional) {#seed-existing-project-knowledge-optional}
 
