@@ -13,6 +13,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.0] — 2026-11-24
+
 ### Migration
 
 - **Shared exclusion list grows for every agent (AC-113)** — after the upgrade, Cursor, Claude Code, OpenCode and Pi also exclude lockfiles (`package-lock.json`, `yarn.lock`, `pnpm-lock.yaml`, …), more build folders (`out/`, `target/`, `.turbo/`, `.cache/`), logs (`*.log`, `logs/`), video, audio, PDFs and archives, source maps and minified files, and more key files (`*.p12`, `*.pfx`, `id_rsa*`). Claude Code now denies reading them (for example `package-lock.json`) through `permissions.deny`. Images (`.png`, `.jpg`, …) stay readable, so UI verification screenshots are not affected.
