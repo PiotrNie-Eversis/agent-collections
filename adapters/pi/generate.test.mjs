@@ -214,6 +214,9 @@ test("review-context note: only in role skills the rule map flags, before the ru
     assert.ok(pointer !== -1 && note > pointer, `${dir}: note follows the SSOT pointer`);
     const noteBlock = text.slice(note).split("\n\n")[0];
     assert.ok(noteBlock.includes("Review context: same session as implementation (not independent)"));
+    assert.ok(noteBlock.includes("Review context: same session as planning (not independent)"), `${dir}: plan review label`);
+    assert.ok(noteBlock.includes("Run it once per plan scope in this session"), `${dir}: one plan review per plan scope`);
+    assert.ok(!noteBlock.includes("limit on review rounds"), `${dir}: the round limit names code review only`);
     assert.ok(noteBlock.includes("Review context: fresh session (independent)"));
     assert.ok(noteBlock.includes("Review context: separate Pi session (independent)"), `${dir}: separate-session label`);
     assert.ok(noteBlock.includes("`eversis_independent_review`"), `${dir}: names the review tool`);

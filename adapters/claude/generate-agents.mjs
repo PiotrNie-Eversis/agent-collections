@@ -19,6 +19,29 @@
  * .claude/agents/). The body is generated, not copied: the role prompts stay
  * the single source of the workflow. Zero npm dependencies.
  *
+ * Write limit: a map row with `write_only` (a file-name glob; only globs in
+ * WRITE_ONLY_GUARDS are accepted, today "*.plan-review.md") also gets a
+ * frontmatter `hooks` block in the shape of the Claude Code sub-agents docs:
+ * PreToolUse, matcher Write|Edit|MultiEdit|NotebookEdit, command
+ * node "${CLAUDE_PROJECT_DIR}/.claude/hooks/<guard>.cjs" (the guard launcher
+ * is written by adapters/claude/generate-hooks.mjs). Claude Code runs it only
+ * while that subagent is active; Cursor ignores `tools` and may ignore
+ * `hooks`, so the body names the limit too.
+ *
+ * Role-specific body text is keyed by role id, never by `readonly`
+ * (`readonly` is a Cursor write switch and must not pull review text into
+ * another read-only role):
+ *   - eversis-architect: the common intro plus a short "Plan review" section
+ *     with the review instruction values and the fallback line; the procedure
+ *     itself lives in the "Plan review (Architect)" section of the plan
+ *     prompt (eversis-plan.md) and is not repeated here;
+ *   - eversis-plan-reviewer: its own intro (started by the Architect, or by
+ *     the Engineering Manager in the fallback), its own hand-back step and
+ *     its plan review rules;
+ *   - eversis-code-reviewer: the common intro plus the "Review rules" block
+ *     (PASS / BLOCKER / SUGGESTION), byte-identical to the text before role
+ *     keying.
+ *
  * Usage (repo root):
  *   node adapters/claude/generate-agents.mjs
  *   node adapters/claude/generate-agents.mjs --out /path/to/out --framework-prefix vendor/agent-collections
@@ -135,11 +158,22 @@ function parseScalar(raw) {
 }
 
 const LIST_KEYS = new Set(["reads", "tools"]);
-const SCALAR_KEYS = new Set(["id", "description", "readonly"]);
+const SCALAR_KEYS = new Set(["id", "description", "readonly", "write_only"]);
+
+/**
+ * Supported `write_only` globs and the guard launcher (under .claude/hooks/,
+ * written by adapters/claude/generate-hooks.mjs) that enforces each one.
+ */
+export const WRITE_ONLY_GUARDS = {
+  "*.plan-review.md": "eversis-plan-review-guard.cjs",
+};
+
+/** Tools whose writes the write_only guard checks (PreToolUse matcher). */
+const WRITE_TOOLS_MATCHER = "Write|Edit|MultiEdit|NotebookEdit";
 
 /**
  * Minimal parser for the role map: `version`, then `agents:` with
- * "- id: …" rows holding scalars (id, description, readonly) and
+ * "- id: …" rows holding scalars (id, description, readonly, write_only) and
  * lists (reads, tools) of "- item" lines. Nothing else is accepted.
  * @param {string} text
  * @returns {{ version: number | null, agents: object[] }}
@@ -225,7 +259,7 @@ function assignKey(row, key, rawValue, where) {
 /**
  * Parse and check the map file.
  * @param {string} [mapPath]
- * @returns {{ id: string, description: string, reads: string[], tools?: string[], readonly?: boolean }[]}
+ * @returns {{ id: string, description: string, reads: string[], tools?: string[], readonly?: boolean, write_only?: string }[]}
  */
 export function loadAgentMap(mapPath = AGENT_MAP_PATH) {
   if (!fs.existsSync(mapPath)) throw new MapError(`agent map not found: ${mapPath}`);
@@ -250,6 +284,16 @@ export function loadAgentMap(mapPath = AGENT_MAP_PATH) {
     if (row.readonly !== undefined && typeof row.readonly !== "boolean") {
       throw new MapError(`${row.id}: readonly must be true or false`);
     }
+    if (row.write_only !== undefined) {
+      if (typeof row.write_only !== "string") {
+        throw new MapError(`${row.id}: write_only must be a file-name glob string`);
+      }
+      if (!Object.prototype.hasOwnProperty.call(WRITE_ONLY_GUARDS, row.write_only)) {
+        throw new MapError(
+          `${row.id}: unsupported write_only glob: ${JSON.stringify(row.write_only)} (supported: ${Object.keys(WRITE_ONLY_GUARDS).join(", ")})`,
+        );
+      }
+    }
   }
   return doc.agents;
 }
@@ -268,35 +312,109 @@ function buildFrontMatter(agent) {
     lines.push(`tools: ${agent.tools.join(", ")}`);
   }
   if (agent.readonly === true) lines.push("readonly: true");
+  if (typeof agent.write_only === "string") {
+    const guard = WRITE_ONLY_GUARDS[agent.write_only];
+    lines.push(
+      "hooks:",
+      "  PreToolUse:",
+      `    - matcher: "${WRITE_TOOLS_MATCHER}"`,
+      "      hooks:",
+      "        - type: command",
+      `          command: 'node "\${CLAUDE_PROJECT_DIR}/.claude/hooks/${guard}"'`,
+    );
+  }
   lines.push("---");
   return lines.join("\n");
 }
 
-/**
- * Generated subagent file text.
- * @param {{ id: string, description: string, reads: string[], tools?: string[], readonly?: boolean }} agent
- * @param {string} frameworkPrefix
- * @returns {string}
- */
-export function buildAgentContent(agent, frameworkPrefix) {
-  const lines = [
-    buildFrontMatter(agent),
-    "",
-    `# ${agent.id}`,
-    "",
-    agent.description,
-    "",
-    "You are an Agent Collections role subagent. The Engineering Manager delegated one stage of the Implement workflow to you. Follow these steps in order:",
-    "",
-    "1. Read these files in full before you write anything:",
-    ...agent.reads.map((rel) => `   - \`${prefixed(frameworkPrefix, rel)}\``),
+/** Body line naming the write limit of a `write_only` row. */
+function writeLimitLine(agent) {
+  const guard = WRITE_ONLY_GUARDS[agent.write_only];
+  return (
+    `- Write limit: you may write only files named \`${agent.write_only}\` under \`docs/specs/\` or \`specifications/\` inside the project. ` +
+    `On Claude Code a PreToolUse hook in this file (\`.claude/hooks/${guard}\`) refuses any other Write or Edit (not yet verified by hand); ` +
+    "Bash writes are not enforced; in Cursor only this instruction limits your writes."
+  );
+}
+
+/** Steps 2-5 shared by every role except the Plan Reviewer. */
+function commonSteps() {
+  return [
     "2. Artifact structure (research or plan files) comes only from the template named above, never from earlier `docs/specs/*` files.",
     "3. When you create or update a research or plan file, its first Changelog row names the template used.",
     "4. When you are done, return the file path and a short summary. Do not ask the person for approval; the Engineering Manager owns the gate.",
     "5. Hand-back rule: you cannot talk to the person. When your prompt or skill says to ask the person for clarification, list the questions in your final message and stop; the Engineering Manager relays them. When it says to write something you have no access for, put the exact text in your final message; the Engineering Manager writes it.",
+  ];
+}
+
+/** Architect: plan review ownership; the procedure lives in eversis-plan.md. */
+function architectSection(frameworkPrefix) {
+  const planPrompt = prefixed(frameworkPrefix, ".ai/prompts/internal/eversis-plan.md");
+  return [
+    "## Plan review",
+    "",
+    "You start the Plan Reviewer once per plan scope. The Engineering Manager sends one review instruction in every delegation:",
+    "",
+    "- `review: start`: do the plan work, then start one plan review of the current Plan Revision (a later review is appended to the existing report).",
+    "- `review: none`: do the plan work only; start no review; raise the Plan Revision for a material change.",
+    "- `review: dispositions <report path>`: start no review; read that report, append `Dispositions` and return the gate content.",
+    "- No instruction: no review when `<key>-<topic>.plan-review.md` already holds a review block for this plan, and say so in your final message; start one only when no report exists.",
+    "- When you cannot start the Plan Reviewer (no `Agent` tool or no Plan Reviewer agent type), return the line \"plan review not started: <reason>\"; the Engineering Manager starts it as a fallback.",
+    "",
+    `The procedure is the section "Plan review (Architect)" of \`${planPrompt}\`; follow it and do not improvise another.`,
     "",
   ];
-  if (agent.readonly === true) {
+}
+
+/** Plan Reviewer: own intro, steps, hand-back and rules. */
+function planReviewerLines(agent, frameworkPrefix) {
+  return [
+    "You are an Agent Collections role subagent. The Architect started you, or the Engineering Manager in the fallback, for one plan review. Follow these steps in order:",
+    "",
+    "1. Read these files in full before you write anything:",
+    ...agent.reads.map((rel) => `   - \`${prefixed(frameworkPrefix, rel)}\``),
+    "2. Report structure comes only from the report template named above, never from earlier `docs/specs/*` reports.",
+    "3. Save the report as `<key>-<topic>.plan-review.md` next to the plan. When that file already holds a review, append a new review block at the end with `Edit`; never change earlier blocks or the Architect's `Dispositions`.",
+    "4. When you are done, return the report path, the `Reviewed Plan Revision` and the verdict.",
+    "5. Hand-back rule: you cannot talk to the person. Put questions and any write you could not make (with its exact text) in your final message; the role that started you relays them.",
+    "",
+    "## Plan review rules",
+    "",
+    "- A BLOCKER names one of the six categories of the plan review prompt, with evidence, consequence and minimum correction; anything else is at most a WARNING or SUGGESTION.",
+    writeLimitLine(agent),
+    "- Never edit the plan, the research or any other file.",
+    "- Never mention human approval or consent; the Engineering Manager owns the gate.",
+    "",
+  ];
+}
+
+/**
+ * Generated subagent file text.
+ * @param {{ id: string, description: string, reads: string[], tools?: string[], readonly?: boolean, write_only?: string }} agent
+ * @param {string} frameworkPrefix
+ * @returns {string}
+ */
+export function buildAgentContent(agent, frameworkPrefix) {
+  const lines = [buildFrontMatter(agent), "", `# ${agent.id}`, "", agent.description, ""];
+  if (agent.id === "eversis-plan-reviewer") {
+    lines.push(...planReviewerLines(agent, frameworkPrefix), GENERATED_MARKER, "");
+    return lines.join("\n");
+  }
+  lines.push(
+    "You are an Agent Collections role subagent. The Engineering Manager delegated one stage of the Implement workflow to you. Follow these steps in order:",
+    "",
+    "1. Read these files in full before you write anything:",
+    ...agent.reads.map((rel) => `   - \`${prefixed(frameworkPrefix, rel)}\``),
+    ...commonSteps(),
+    "",
+  );
+  if (agent.id === "eversis-architect") {
+    lines.push(...architectSection(frameworkPrefix));
+  }
+  if (typeof agent.write_only === "string") {
+    lines.push("## Write limit", "", writeLimitLine(agent), "");
+  }
+  if (agent.id === "eversis-code-reviewer") {
     lines.push(
       "## Review rules",
       "",

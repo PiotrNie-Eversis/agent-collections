@@ -21,6 +21,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Migration
+
+- **One plan review per plan scope, approval bound to the plan revision (AC-181, AC-182, AC-183, AC-184)** — after the upgrade, Full Flow planning works differently; nothing in your plans needs a manual edit.
+  - **Old plans and reports:** a plan without a `Plan Revision` row counts as revision 1, and an old struck-through plan gate with a quote counts as approval of revision 1; that approval stays valid until the first material change, which adds the row with revision 2. An old `*.plan-review.md` without `Reviewed Plan Revision` counts as a review of revision 1. A run in the middle of the old review loop keeps its settled verdict.
+  - **New gate message and no automatic re-review:** the plan gate now shows the current revision, the reviewed revision and verdict, where the review ran, each BLOCKER with its category and disposition, and "review covers revision N, current revision N+1" after a material fix. A fix after the review, or a change you ask for at the gate, no longer starts another review; ask for a new plan review explicitly when you want one. Approval is recorded as `revision <N>, <YYYY-MM-DD>` with your exact words.
+  - **New Claude Code files:** `--upgrade --sync` writes `.claude/agents/eversis-plan-reviewer.md` and `.claude/hooks/eversis-plan-review-guard.cjs`. The writers replace a file of either name without checking for the GENERATED marker, so if you made your own file with one of these names, rename it first.
+  - **The Architect starts the Plan Reviewer:** it starts one more subagent, which costs tokens and uses one level of subagent nesting. With `CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH=1` (nesting off), or in a Cursor-only install, you get the Engineering Manager fallback: the Engineering Manager starts the reviewer (in Cursor-only, it runs the plan review prompt, possibly in the same session) and says so at the gate.
+  - **Write limit:** the Plan Reviewer may write only `*.plan-review.md`. On Claude Code a `hooks` block in its agent file runs the guard; Claude Code runs agent-file hooks only while that subagent is active and, for a project agent, only after you accept workspace trust. Exit 2 blocks the write; any other non-zero exit does not. The limit is not enforced for Bash writes, and in Cursor it is an instruction only (whether Cursor runs agent-file hooks is unverified). The write limit is not yet verified by hand.
+  - **Running sessions:** a Claude Code session that is already open may need a session restart before it offers the new Plan Reviewer agent.
+  - **Pi:** plan review runs once per plan scope in the main session and starts with `Review context: same session as planning (not independent)`. If the separate Pi plan review session ships in the same release, it costs extra tokens for that session.
+
+### Changed
+
+- **Plan review model (AC-181, AC-182, AC-183, AC-184)** — every plan has a `Plan Revision` (starts at 1; the Architect raises it for a material change and writes the reason in the Changelog), and the person's approval is valid only for the revision they saw. The Plan Reviewer runs once per plan scope, started by the Architect after the plan passes the structure check; the Engineering Manager starts it only as a fallback, and the old loop of up to three review rounds is gone. A BLOCKER must name one of six categories (invalid architecture; security, privacy or authentication; unsupported irreversible or high-cost decision; integration, data, migration, rollout or rollback failure; unresolved execution-critical decision; contradiction with research or omitted requirement) with evidence, consequence and minimum correction; style, wording, template conformance and bookkeeping are at most warnings. The report names its `Reviewed Plan Revision`, is append-only, and the Architect appends a `Dispositions` table (fixed, accepted with evidence, or escalated). The Engineering Manager passes `review: start`, `review: none` or `review: dispositions <report path>` in every Architect delegation. Quick Flow and the readiness block are unchanged.
+
 ## [0.3.0] — 2026-11-24
 
 ### Migration

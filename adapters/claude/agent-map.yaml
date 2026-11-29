@@ -6,6 +6,12 @@
 #                the generator prefixes them with --framework-prefix
 #   tools        optional allow-list of tools; omitted = the host default
 #   readonly     optional; true = the role must not write files
+#   write_only   optional file-name glob (supported: "*.plan-review.md"); the
+#                role may write only files with that name. The generator adds a
+#                frontmatter `hooks` block (PreToolUse on
+#                Write|Edit|MultiEdit|NotebookEdit) that runs the matching guard
+#                launcher from .claude/hooks/, and a body line naming the limit.
+#                Bash writes are not covered; Cursor reads only the body line.
 version: 1
 agents:
   - id: eversis-context-engineer
@@ -15,11 +21,25 @@ agents:
       - .ai/skills/eversis-task-analysing/SKILL.md
       - .ai/skills/eversis-task-analysing/research.example.md
   - id: eversis-architect
-    description: "Plan stage: writes or refreshes the implementation plan from the plan template. Delegate when a plan must be created or updated."
+    description: "Plan stage: writes or refreshes the implementation plan from the plan template and starts the Plan Reviewer once per plan scope. Delegate when a plan must be created or updated."
     reads:
       - .ai/prompts/internal/eversis-plan.md
       - .ai/skills/eversis-creating-implementation-plans/SKILL.md
       - .ai/skills/eversis-creating-implementation-plans/plan.example.md
+  - id: eversis-plan-reviewer
+    description: "Plan review stage: reviews the implementation plan once per plan scope and writes the plan review report. Started by the Architect; the Engineering Manager starts it only as a fallback."
+    reads:
+      - .ai/prompts/internal/eversis-review-plan.md
+      - .ai/skills/eversis-creating-implementation-plans/SKILL.md
+      - .ai/skills/eversis-creating-implementation-plans/plan-review.example.md
+    tools:
+      - Read
+      - Grep
+      - Glob
+      - Bash
+      - Write
+      - Edit
+    write_only: "*.plan-review.md"
   - id: eversis-code-reviewer
     description: "Review stage: checks the implementation against the research, plan and acceptance criteria and reports PASS / BLOCKER / SUGGESTION without changing files. Delegate after implementation and quality checks."
     reads:

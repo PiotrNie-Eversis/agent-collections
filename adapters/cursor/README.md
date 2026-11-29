@@ -57,6 +57,10 @@ Stable prompt id under `.ai/prompts/` remains SSOT. Claude Code does **not** con
 
 **Continuity:** `/eversis-implement` embeds same-session Review → Fine; `/eversis-review` is optional standalone (see `AGENTS.md` Channel notes).
 
+## Role subagents (read from `.claude/agents/`)
+
+This adapter writes no agent files (`.cursor/agents/` is not emitted). Cursor also reads the role subagents the Claude adapter generates in `.claude/agents/` (`eversis-context-engineer`, `eversis-architect`, `eversis-plan-reviewer`, `eversis-code-reviewer`; see [`adapters/claude/README.md`](../claude/README.md) "Generated agents"). Cursor ignores Claude Code's `tools` allow-list and reads `readonly` instead, so the Code Reviewer carries `readonly: true`. The Plan Reviewer sets no `readonly`, because it writes its report: in Cursor its limit to `*.plan-review.md` is an instruction in the agent body only. Whether Cursor runs the agent-file `hooks` block (the Claude Code guard `.claude/hooks/eversis-plan-review-guard.cjs`) is unverified, so treat the limit as not enforced in Cursor. In a Cursor-only install there is no Plan Reviewer agent file; the Engineering Manager runs the plan review prompt itself as a fallback, possibly in the same session, and says so at the plan gate.
+
 ## Exceptions (not generated)
 
 | Path | Reason |

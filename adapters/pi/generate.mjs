@@ -116,13 +116,20 @@ const HARD_LIMITS_HEADING = "## Hard limits (implement)";
  * the fresh-session wording with the tool call and kept the fresh-session steps
  * as the fallback line. A later runner for other process roles may reuse
  * runCleanRole from eversis-review.ts.
+ * Plan review: the round limit named in the PASS/BLOCKER bullet is the
+ * code-review cap only; plan review has no rounds (one review per plan scope).
+ * Until the review tool gets a plan mode, an interim bullet tells Pi to run the
+ * one plan review in this session and to label it
+ * "Review context: same session as planning (not independent)"; the plan-mode
+ * tool call replaces that bullet later and keeps the label as its fallback.
  */
 const REVIEW_CONTEXT_NOTE = [
   "> **Pi host note — review independence.** Pi has no sub-agents, so a Review stage inside an Implement run would use the same context that wrote the code: that is self-review, not independent verification. The extension tool `eversis_independent_review` runs the review in a separate Pi session that has not seen this conversation (file-editing tools removed, writing shell commands blocked).",
   ">",
   "> - At the Review stage of an Implement run, and again after every blocker fix, call `eversis_independent_review` with the ticket key (and the spec folder when known). Do not review the change yourself in this session. A successful result starts with `Review context: separate Pi session (independent)`.",
-  "> - Proceed to Fine only when the tool's result is PASS. On BLOCKER, fix the findings and call the tool again (the orchestration limit on review rounds still applies).",
+  "> - Proceed to Fine only when the tool's result is PASS. On BLOCKER, fix the findings and call the tool again (the orchestration limit of 3 full code-review passes still applies; it is a code-review limit only).",
   "> - If the tool reports that the independent review did not run, say so and give its fresh-session steps: start a new Pi session in the project root and run `/eversis-review <key>` (optionally with the spec folder or plan path). Start any review done in this session with `Review context: same session as implementation (not independent)`. Never present it as independent.",
+  "> - Plan review (before the plan gate) does not use this tool yet. Run it once per plan scope in this session, never again after a blocker fix or a change at the plan gate, and start its result with `Review context: same session as planning (not independent)`. Never present it as independent.",
   "> - When your prompt says you run in a separate Pi session started by `eversis_independent_review`, you are that review: review directly (the tool is not available there) and start the result with `Review context: separate Pi session (independent)`.",
   "> - In a new Pi session started with `/eversis-review` by a person (no implementation in it), start the result with `Review context: fresh session (independent)`.",
   "> - At Fine, repeat the `Review context:` line under **Automation & Technical Notes** in the QA comment draft.",

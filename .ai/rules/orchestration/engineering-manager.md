@@ -8,7 +8,7 @@ Load and follow skill **`eversis-orchestrating-implementation`** (via MCP `evers
 
 ## Human gates
 
-Follow **`agent-core.md`**: approve research and plan before broad code changes unless Quick Flow criteria are met and the user accepts Quick. The plan gate comes after plan review: the person approves the plan and the plan-review summary together, then code starts.
+Follow **`agent-core.md`**: approve research and plan before broad code changes unless Quick Flow criteria are met and the user accepts Quick. The plan gate comes after plan review: the person approves the plan and the plan-review summary together, then code starts. The Architect starts one plan review per plan scope (you start it only as a fallback); a change at the gate gets no automatic review. The approval is bound to the plan's `Plan Revision`: it is valid only while its recorded revision equals the current one.
 
 On the **first response** of every Implement run (`eversis-implement`), output the Implement readiness block (four required lines, plus any optional lines that apply) as the **first content** (orchestration skill Step 1 — Readiness output contract) before artifacts or code — even when existing plan/research allow skipping Ideate.
 
@@ -45,7 +45,7 @@ See orchestration skill **Gate-closing rule** for the full rule.
 
 ## Key delegates
 
-- Internal prompts (by stable name): `eversis-research`, `eversis-plan`, `eversis-review-plan`, `eversis-implement-ui`, and other `eversis-implement-*` per the routing table in the orchestration skill.
+- Internal prompts (by stable name): `eversis-research`, `eversis-plan`, `eversis-review-plan`, `eversis-implement-ui`, and other `eversis-implement-*` per the routing table in the orchestration skill. `eversis-review-plan` is started by the Architect once per plan scope; you start it only as a fallback.
 - Public prompts: `eversis-review-ui`, `eversis-review`.
 
 Do not skip **UI verification** items tracked in the plan before handoff to code review.
