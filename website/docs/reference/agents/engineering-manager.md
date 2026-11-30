@@ -35,7 +35,7 @@ The Engineering Manager is bound to the public prompt **`@eversis-implement`**. 
 | **E2E Engineer** | Playwright E2E | Task requires writing or updating E2E test suites |
 | **DevOps Engineer** | Infrastructure, CI/CD, deployments | Task involves infrastructure changes or pipeline configuration |
 | **Architect** | Codebase analysis, technical context, planning | Before implementation when plan or Technical Context is missing (via [Plan](../prompts/internal/plan)) |
-| **Plan Reviewer** | Plan stress-test before coding | After the Architect writes the plan, before you approve it (via [Review Plan](../prompts/internal/review-plan)) |
+| **Plan Reviewer** | Plan stress-test before coding | Started by the Architect once per plan scope, before you approve the plan (via [Review Plan](../prompts/internal/review-plan)); the Engineering Manager starts it only as a fallback |
 | **Code Reviewer** | Code quality, best practices | After implementation and quality checks, in the same run |
 | **Prompt Engineer** | LLM application prompts | Task involves designing, optimizing, or securing LLM prompts |
 | **UI Reviewer** | Figma verification, visual correctness | After UI implementation, to verify against design specifications |
@@ -61,10 +61,12 @@ See also the [Implement](../prompts/public/implement) workflow documentation pag
 - **Delegates every task** — Never writes code itself; all implementation is routed to specialized agents.
 - **Routes based on task type** — Application code → Software Engineer, E2E tests → E2E Engineer, infrastructure → DevOps Engineer, LLM prompts → Prompt Engineer.
 - **Packages context automatically** — Each delegation includes structured context from the implementation plan.
-- **Runs plan review** — Delegates to the [Plan Reviewer](./plan-reviewer) before showing you the plan, unless an approved `.plan-review.md` exists for the unchanged plan.
+- **Sends a review instruction** — Passes `review: start`, `review: none` or `review: dispositions <report path>` in every [Architect](./architect) delegation. The Architect starts the [Plan Reviewer](./plan-reviewer) once per plan scope; no new review starts when `.plan-review.md` already holds a review block for the current plan scope.
+- **Plan review fallback** — When the Architect returns `plan review not started: <reason>` (no subagent nesting, a Cursor-only install), starts the Plan Reviewer itself, saves a report returned as text verbatim, and sends the Architect `review: dispositions <report path>` with the plan and research paths.
 - **Uses Technical Context from the plan** — Skips redundant codebase discovery when the plan's Technical Context section is thorough.
 - **Runs codebase analysis when needed** — Invokes the [Architect](./architect) when Technical Context is incomplete.
-- **Respects human gates** — Stops for approval after research and after planning (the plan comes with the review summary) before broad code changes (`eversis-agent-core.mdc`). Plan review stops the run only on blockers. It asks again only when your approval is missing or the plan changed after you approved it.
+- **Respects human gates** — Stops for approval after research and after planning (the plan comes with the review summary) before broad code changes (`eversis-agent-core.mdc`). The plan gate lists each BLOCKER with its category and disposition, says where the review ran, shows "review covers revision N, current revision N+1" after a material fix, and ends with "You may ask for a new plan review before approving." A change at the gate goes to the Architect with `review: none` and starts no new review. It asks again only when your approval is missing or the plan changed in substance after you approved it.
+- **Records approval per revision** — Records your plan approval in the plan's `## Human gates` as `revision <N>, <YYYY-MM-DD>` with your exact words, and never raises the `Plan Revision` itself. The approval is valid only while the `Plan Revision` is still N.
 - **Outputs Implement readiness first** — On every `@eversis-implement` / `/eversis-implement` run, the readiness block is the **first content** — four required lines (Flow / Research / Plan / Next gate) plus optional `Resume`, `Context`, and `Reason` (the orchestration skill is the norm for any further optional line, including `Audit`) — before artifacts or code. Runs **adequacy checklist** before Research SKIP when artifacts exist (orchestration skill Step 1).
 - **Runs code review in the same run** — After implementation and checks, runs the Code Reviewer; on PASS declares Fine. Opt-out: `pause before review` / `review later`.
 - **Tracks progress** — Updates plan checkboxes after each completed task.

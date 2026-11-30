@@ -22,7 +22,7 @@ export const cursorCycle = `flowchart TD
 
 # Agent Collections in Cursor
 
-Cursor applies two rules to every request and keeps the role rules attach-only. The Engineering Manager role delegates research, planning and code review to the role subagents (Context Engineer, Architect, Code Reviewer), so review runs in a separate context by default; these subagents come from `.claude/agents/`, so they are available only when Claude Code is selected too. Implementation is delegated with the `eversis-implement-common-task` prompt; it has no dedicated subagent file.
+Cursor applies two rules to every request and keeps the role rules attach-only. The Engineering Manager role delegates research, planning and code review to the role subagents (Context Engineer, Architect, Code Reviewer), so review runs in a separate context by default; these subagents come from `.claude/agents/`, so they are available only when Claude Code is selected too. The Architect starts the Plan Reviewer once per plan scope; the Engineering Manager starts it only as a fallback. Implementation is delegated with the `eversis-implement-common-task` prompt; it has no dedicated subagent file.
 
 ## The delivery cycle
 
@@ -50,8 +50,8 @@ Each stage shows what the process does and which Cursor tools do the work. Quick
 | Plan | Process | Agent Collections | Writes `*.plan.md` with phases and acceptance checks. |
 | Plan | Sub-agent | `eversis-architect` | Architect. Runs the `eversis-plan` prompt. Comes from `.claude/agents/`, which Cursor also reads; that folder is installed only when Claude Code is selected too. |
 | Plan | Skill | `.cursor/skills/eversis-creating-implementation-plans` | — |
-| Plan review | Process | Agent Collections | Checks the plan before you see it. Only a BLOCKER sends it back to Plan, at most three rounds. You approve the plan before Implement starts. |
-| Plan review | Role | Plan Reviewer | Runs the `eversis-review-plan` prompt and writes `*.plan-review.md`. There is no generated sub-agent file for this role: the Engineering Manager delegates it. |
+| Plan review | Process | Agent Collections | Checks the plan once per plan scope before you see it. The Architect gives each BLOCKER a disposition (fixed, accepted with evidence, or escalated to you); a fix or a change you ask for at the gate starts no new review. You approve the plan with the review summary before Implement starts, and the approval is bound to the plan's `Plan Revision`. See [Plan review and approval](#plan-review). |
+| Plan review | Sub-agent | `eversis-plan-reviewer` | Plan Reviewer. Runs the `eversis-review-plan` prompt and writes `*.plan-review.md`. The Architect starts it as a nested subagent; when it cannot, or in a Cursor-only install, the Engineering Manager starts it as a fallback and says so at the gate. Comes from `.claude/agents/`, which Cursor also reads; that folder is installed only when Claude Code is selected too. |
 | Implement | Process | Agent Collections | Changes the code, then runs lint, typecheck and tests. |
 | Implement | Role | Software Engineer | Runs the `eversis-implement-common-task` prompt. There is no generated sub-agent file for this role: the Engineering Manager delegates it. |
 | Implement | Tools | file edits and terminal | — |
@@ -60,6 +60,14 @@ Each stage shows what the process does and which Cursor tools do the work. Quick
 | Fine | Process | Agent Collections | Writes the QA comment draft in the same turn. You approve publishing. |
 | Fine | Skill | `.cursor/skills/eversis-fine-handoff` | — |
 | Fine | MCP | `atlassian` | Posts the comment only after approval. |
+
+## Plan review and approval {#plan-review}
+
+- **One review per plan scope.** The Architect fills Technical Context, runs the structure check, then starts the Plan Reviewer once. The report names its `Reviewed Plan Revision` and a verdict; each BLOCKER names one of six categories. The Architect appends a `Dispositions` table (fixed, accepted with evidence, or escalated to you) and hands the gate content back to the Engineering Manager.
+- **No automatic re-review.** A BLOCKER fix or a change you ask for at the plan gate starts no new review. When it changes the plan in substance, the Architect raises the `Plan Revision` and the gate says "review covers revision N, current revision N+1" with the changes. You may ask for a new plan review before approving.
+- **Approval bound to the revision.** Your approval is recorded in the plan as `revision <N>, <YYYY-MM-DD>` with your exact words, and is valid only while the plan's `Plan Revision` is still N.
+- **Engineering Manager fallback.** When the Architect cannot start the Plan Reviewer as a nested subagent, it returns `plan review not started: <reason>`, and the Engineering Manager starts the reviewer itself. In a Cursor-only install there is no Plan Reviewer agent file: the Engineering Manager runs the plan review prompt, possibly in the same session. The gate says where the review ran.
+- **Write limit.** Cursor ignores Claude Code's `tools` list. The Plan Reviewer's limit to `*.plan-review.md` is an instruction in its agent body only; whether Cursor runs the agent file's `hooks` block (the Claude Code guard) is unverified, so treat the limit as not enforced in Cursor.
 
 ## How the rules load
 

@@ -44,6 +44,7 @@ At Step 0 the EM recommends **Quick** or **Full** (you may override). See [Orche
 **Hard exclusion:** Figma, UI verification tasks, cross-domain work, or likely >3 files → **Full Flow only**. Quick is for narrow, low-risk fixes after you confirm the EM recommendation.
 :::
 
+- **Plan review:** in Full Flow the Architect starts the Plan Reviewer **once per plan scope**, after the plan passes the structure check (the Engineering Manager starts it only as a fallback). The Architect gives each BLOCKER a disposition (fixed, accepted with evidence, or escalated to you). A fix or a change you ask for at the plan gate starts no new review; the gate then says "review covers revision N, current revision N+1". You may ask for a new plan review before approving. See [Standard Flow](./standard-flow#plan-review-phase-internal).
 - **Produces:** `*.research.md`, `*.plan.md`, `*.plan-review.md` **when a gap exists**; code changes; Implement readiness summary in chat.
 
 ### 3. Review
@@ -110,7 +111,7 @@ import SdlcDiagram from '@site/src/components/SdlcDiagram';
 ## Human approval gates
 
 :::warning Important
-You approve three things: the research, the plan, and posting the Fine QA comment to the ticket. Code review runs in the same Implement session and needs no separate approval. AI output is always a draft until you approve it.
+You approve three things: the research, the plan, and posting the Fine QA comment to the ticket. Your plan approval is bound to the plan's `Plan Revision`: it is recorded as `revision <N>, <YYYY-MM-DD>` with your exact words, and a later material change of the plan asks you again. Code review runs in the same Implement session and needs no separate approval. AI output is always a draft until you approve it.
 :::
 
 ## Workflow variants

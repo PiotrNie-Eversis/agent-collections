@@ -30,7 +30,7 @@ export const piCycle = `flowchart TD
     start --> research["Research<br/>eversis-orchestrating-implementation<br/>same session"]
     research --> gate1{"You approve<br/>research"}
     gate1 --> plan["Plan<br/>eversis-creating-implementation-plans"]
-    plan --> planReview["Plan review<br/>Plan Reviewer checks the plan<br/>before you see it, same session"]
+    plan --> planReview["Plan review, once per plan scope<br/>eversis_independent_review mode plan<br/>separate Pi session"]
     planReview --> gate2{"You approve<br/>the plan"}
     gate2 --> implement["Implement<br/>edit, write, bash<br/>eversis-context-budget"]
     implement --> review["Review<br/>eversis_independent_review<br/>separate Pi session"]
@@ -49,7 +49,7 @@ Each stage shows what the process does and which Pi tools do the work. Quick Flo
 <PeleDiagram
   id="pi-cycle"
   source={piCycle}
-  label="The delivery cycle in Pi. A ticket or request, optionally after Ideate with /eversis-analyze-materials, starts with /eversis-implement and the eversis-process-rules extension. Research runs in the same session with eversis-orchestrating-implementation, and you approve it. The plan is written with eversis-creating-implementation-plans, the Plan Reviewer checks it in the same session before you see it, and you approve the plan. Implement uses edit, write and bash, with eversis-context-budget. Review runs in a separate Pi session through the eversis_independent_review tool: a BLOCKER goes back to Implement, PASS goes on to Fine. Fine uses eversis-fine-handoff and the atlassian MCP, and you approve publishing."
+  label="The delivery cycle in Pi. A ticket or request, optionally after Ideate with /eversis-analyze-materials, starts with /eversis-implement and the eversis-process-rules extension. Research runs in the same session with eversis-orchestrating-implementation, and you approve it. The plan is written with eversis-creating-implementation-plans. The Plan Reviewer checks it once per plan scope in a separate Pi session through the eversis_independent_review tool in plan mode, before you see it, and you approve the plan. Implement uses edit, write and bash, with eversis-context-budget. Review runs in a separate Pi session through the eversis_independent_review tool: a BLOCKER goes back to Implement, PASS goes on to Fine. Fine uses eversis-fine-handoff and the atlassian MCP, and you approve publishing."
 />
 
 ### Tools at each stage
@@ -68,8 +68,9 @@ Each stage shows what the process does and which Pi tools do the work. Quick Flo
 | Plan | Process | Agent Collections | Writes `*.plan.md` with phases and acceptance checks. |
 | Plan | Skill | `eversis-creating-implementation-plans` | — |
 | Plan | Extension | `eversis-process-rules` | Saves `.pi/eversis-state/active-plan.json`, so a new session starts with the rules on. |
-| Plan review | Process | Agent Collections | Checks the plan before you see it. Only a BLOCKER sends it back to Plan, at most three rounds. You approve the plan before Implement starts. |
-| Plan review | Role | Plan Reviewer | Runs the `eversis-review-plan` prompt and writes `*.plan-review.md`. Pi has no sub-agents, so this runs in the same session. |
+| Plan review | Process | Agent Collections | Checks the plan once per plan scope before you see it. The main session gives each BLOCKER a disposition (fixed, accepted with evidence, or escalated to you); a fix or a change you ask for at the gate starts no new review. You approve the plan with the review summary before Implement starts, and the approval is bound to the plan's `Plan Revision`. See [Plan review in a separate session](#plan-review). |
+| Plan review | Extension | `eversis-review` | Runs `/eversis-review-plan` in a separate, clean Pi session via the `eversis_independent_review` tool with `mode: "plan"`. The main session saves the returned report as `*.plan-review.md`. |
+| Plan review | Command | `/new, then /eversis-review-plan <ticket> <spec folder>` | Fallback when the separate session cannot start. |
 | Implement | Process | Agent Collections | Changes the code, then runs lint, typecheck and tests. |
 | Implement | Tools | edit, write, bash | — |
 | Implement | Skill | `.pi/skills/eversis-*` | Domain skills the plan calls for. |
@@ -81,6 +82,17 @@ Each stage shows what the process does and which Pi tools do the work. Quick Flo
 | Fine | Process | Agent Collections | Writes the QA comment draft in the same turn. You approve publishing. |
 | Fine | Skill | `eversis-fine-handoff` | — |
 | Fine | MCP | `atlassian` | Posts the comment only after approval. |
+
+## Plan review in a separate session {#plan-review}
+
+Pi has no sub-agents, so the main session plays the Engineering Manager and the Architect. The plan review still runs in a clean session of its own:
+
+- **Once per plan scope.** After the plan passes the structure check, the agent calls `eversis_independent_review` with `mode: "plan"`, the ticket key and the spec folder. It does not call it again after a BLOCKER fix or after a change you ask for at the plan gate; it calls it again only when you ask for a new plan review, or for a new plan scope.
+- **The main session saves the report.** The review session has no `edit` or `write` tool, so it returns the report text. The result starts with `Review context: separate Pi session (independent)` and ends with a `Review usage:` line. The main session saves the text between those lines as `<key>-<topic>.plan-review.md`, appends `Dispositions`, and shows the label and usage lines at the plan gate.
+- **No automatic re-review.** When a fix changes the plan in substance, the `Plan Revision` goes up and the gate says "review covers revision N, current revision N+1" with the changes. You may ask for a new plan review before approving.
+- **Approval bound to the revision.** Your approval is recorded in the plan as `revision <N>, <YYYY-MM-DD>` with your exact words, and is valid only while the plan's `Plan Revision` is still N.
+- **Fallback.** When the separate session cannot start, the result says `Independent plan review did not run: <reason>.` and gives fresh-session steps with `/eversis-review-plan <key> <spec folder>`. A plan review the main session then does itself, as the Engineering Manager fallback, starts with `Review context: same session as planning (not independent)`.
+- **Token cost.** One more clean Pi session per plan scope, with its own notice and usage line.
 
 ## When the process rules turn on
 

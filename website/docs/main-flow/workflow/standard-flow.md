@@ -55,10 +55,14 @@ The Engineering Manager automatically handles the full development cycle:
 
 #### Plan Review Phase (internal)
 
-- **Delegated to:** Plan Reviewer
-- **What it does:** Stress-tests the plan against the research file, codebase assumptions, feasibility, and project patterns before you see it. Plan review stops the run only on blockers; warnings and unproven assumptions are listed in the review summary.
-- **What it produces:** A `<key>-<topic>.plan-review.md` file saved alongside the plan in the same `docs/specs/<key>-<topic>/` directory (or `specifications/<key>-<topic>/`).
-- **Then:** You approve the plan together with the review summary. This is the one plan approval gate, after plan review; implementation starts right after it. If you ask for changes, the plan goes back through plan review, and you see what changed and approve again. Outside that, the agent asks again only when your approval is missing or the plan changed after you approved it.
+- **Started by:** the Architect, once per plan scope, after it fills Technical Context and the plan passes the structure check. The Engineering Manager starts the Plan Reviewer only as a fallback, when the Architect cannot (no subagent nesting, a Cursor-only install). In Pi the review runs in a separate Pi session (`eversis_independent_review` with `mode: "plan"`), and the main session saves the report.
+- **What it does:** Stress-tests the plan against the research file, codebase assumptions, feasibility, and project patterns before you see it. A BLOCKER must name one of six categories (invalid architecture; security, privacy or authentication; unsupported irreversible or high-cost decision; integration, data, migration, rollout or rollback failure; unresolved execution-critical decision; contradiction with research or omitted requirement) with evidence, consequence and minimum correction. Everything else is a warning or a suggestion, listed in the review summary.
+- **What it produces:** A `<key>-<topic>.plan-review.md` file saved alongside the plan in the same `docs/specs/<key>-<topic>/` directory (or `specifications/<key>-<topic>/`). Each review block names its `Reviewed Plan Revision` and a verdict; later blocks are appended, earlier ones are never edited.
+- **Dispositions:** The Architect appends a `Dispositions` table with one row per BLOCKER: fixed, accepted with evidence, or escalated to you. BLOCKERs never start another review. A fix that changes the plan in substance raises the plan's `Plan Revision`, with the reason in the plan Changelog.
+- **Then:** You approve the plan together with the review summary. This is the one plan approval gate, after plan review; implementation starts right after it. The gate shows the plan path, the current `Plan Revision`, the reviewed revision and its verdict, where the review ran, each BLOCKER with its category and disposition, the fixes since the review ("review covers revision N, current revision N+1"), warnings, assumptions and open questions, and ends with "You may ask for a new plan review before approving."
+- **Changes at the gate:** If you ask for changes, the Architect makes them and starts no new review; a material change raises the `Plan Revision`, and you see the gap and the changes and approve again. Ask for a new plan review explicitly when you want one: it reviews the current revision once and is appended to the report.
+- **Approval:** Your approval is recorded in the plan's `## Human gates` as `revision <N>, <YYYY-MM-DD>` with your exact words. It is valid only while the plan's `Plan Revision` is still N; a new session can continue without asking again. The agent asks again only when your approval is missing or the plan changed in substance after you approved it.
+- **Plans in progress at upgrade:** a plan without a `Plan Revision` row counts as revision 1, and its earlier approval (a struck-through plan gate with your quote) counts as approval of revision 1, valid until the first material change. An older `*.plan-review.md` without `Reviewed Plan Revision` counts as a review of revision 1.
 
 #### Implementation Phase
 
@@ -75,7 +79,7 @@ The Engineering Manager automatically handles the full development cycle:
 - **On PASS:** The Engineering Manager declares **Fine** and writes the QA comment draft in the same response.
 
 :::tip
-If `.research.md` and `.plan.md` exist **and pass the adequacy checklist** for the current scope, the Engineering Manager skips that phase. File existence alone is not enough — stale research (e.g. a new QA comment on a different bug) requires **DELTA**. If the `.plan-review.md` verdict is `APPROVED`, or `REVISIONS NEEDED` with no BLOCKER finding, and the plan is unchanged since that review, the plan review step is skipped.
+If `.research.md` and `.plan.md` exist **and pass the adequacy checklist** for the current scope, the Engineering Manager skips that phase. File existence alone is not enough — stale research (e.g. a new QA comment on a different bug) requires **DELTA**. If `.plan-review.md` already holds a review block for the current plan scope, whatever its verdict, no new plan review starts; only your explicit request or a new plan scope (`Plan: REFRESH` for a new QA or ticket scope) starts another one.
 :::
 
 :::note Mandatory QA comment draft after Fine
@@ -116,9 +120,9 @@ Code review already runs inside `@eversis-implement`, so you do not need this st
    ↳ 📖 Review the generated research document
    ↳ ✅ Approve research
    ↳ 🧱 Engineering Manager delegates to Architect for planning
-   ↳ 🧪 Engineering Manager delegates to Plan Reviewer for plan review
+   ↳ 🧪 Architect starts the Plan Reviewer once and records a disposition for each BLOCKER
    ↳ 📖 Review the plan and the `.plan-review.md` summary together
-   ↳ ✅ Approve plan
+   ↳ ✅ Approve plan (recorded for the current plan revision)
    ↳ 💻 Engineering Manager delegates implementation to specialized agents, with quality checks after each task
    ↳ 🔍 Code review in the same run
    ↳ 🔧 On BLOCKER: the agent asks before changing, fixes, then reviews again

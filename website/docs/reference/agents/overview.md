@@ -13,7 +13,7 @@ The canonical packaging and mappings are documented in the [Framework reference]
 
 **Starter rule packs in this repo:** seven rules ship from `adapters/cursor/rule-map.yaml`. In Cursor, `eversis-agent-core.mdc` and `eversis-testing-and-terminal.mdc` always apply. `eversis-accessibility.mdc` applies to UI files (`*.tsx`, `*.jsx`, `*.vue`, `*.html`, `*.svelte`). `eversis-engineering-manager.mdc` (with **`/eversis-implement`**), `eversis-code-reviewer.mdc` (with **`/eversis-review`**), `eversis-fine-handoff.mdc` and `eversis-spec-driven-development.mdc` are attached or loaded by id. Other roles use the **canonical template** filenames in the table below (`eversis-role-<role>.mdc`); add those files when you split behavior out of the core packs — they are **not** all shipped in agent-collections (delegated prompts + skills carry most role behavior).
 
-**Claude Code subagents:** the Claude adapter also writes three subagents under `.claude/agents/` (from `adapters/claude/agent-map.yaml`): `eversis-context-engineer` (research), `eversis-architect` (plan) and `eversis-code-reviewer` (review, read-only). The Engineering Manager delegates those stages to them.
+**Claude Code subagents:** the Claude adapter also writes four subagents under `.claude/agents/` (from `adapters/claude/agent-map.yaml`): `eversis-context-engineer` (research), `eversis-architect` (plan), `eversis-plan-reviewer` (plan review; may write only `*.plan-review.md`) and `eversis-code-reviewer` (review, read-only). The Engineering Manager delegates research, planning and code review to them; the Architect starts the Plan Reviewer once per plan scope, and the Engineering Manager starts it only as a fallback.
 
 ## How roles work
 
@@ -27,34 +27,26 @@ Each role defines:
 
 ## Agent Handoff Diagram
 
-```text
-┌────────────────────────┐
-│   Business Analyst     │
-│ @eversis-analyze-      │
-│   materials            │
-└───────────┬────────────┘
-            │ Start implementation
-            ▼
-┌────────────────────────┐
-│ Engineering Manager    │
-│ @eversis-implement     │
-│ + @eversis-engineering-│
-│   manager.mdc          │
-└───────────┬────────────┘
-            │ Delegates (internal prompts + roles)
-            ├──────────┬──────────┬──────────┬──────────┬──────────┬──────────┐
-            ▼          ▼          ▼          ▼          ▼          ▼          ▼
-     Context    Architect   Software   DevOps      E2E      Prompt     UI
-     Engineer   (plan)      Engineer   Engineer   Engineer  Engineer   Reviewer
-            │          │
-            │          ▼
-            │   Plan Reviewer (review-plan)
-            │          │
-            ▼          ▼
-     Code Reviewer ◄─────────────────────────────────────────────────┘
-     @eversis-review
-     + eversis-code-reviewer.mdc
-```
+import PeleDiagram from '@site/src/components/PeleDiagram';
+
+export const handoffFlow = `flowchart TD
+    ba["Business Analyst<br/>@eversis-analyze-materials"] -->|Start implementation| em["Engineering Manager<br/>@eversis-implement"]
+    em -->|Delegates| ce["Context Engineer"]
+    em -->|Delegates| arch["Architect<br/>(plan)"]
+    em -->|Delegates| se["Software Engineer"]
+    em -->|Delegates| devops["DevOps Engineer"]
+    em -->|Delegates| e2e["E2E Engineer"]
+    em -->|Delegates| pe["Prompt Engineer"]
+    em -->|Delegates| uir["UI Reviewer"]
+    arch -->|Starts once per plan scope| pr["Plan Reviewer<br/>(review-plan)"]
+    em -.->|Fallback only| pr
+    em -->|Code review, same run| cr["Code Reviewer<br/>@eversis-review"]`;
+
+<PeleDiagram
+  id="agent-handoff"
+  source={handoffFlow}
+  label="Agent handoffs. The Business Analyst, with @eversis-analyze-materials, hands over to the Engineering Manager, who starts implementation with @eversis-implement. The Engineering Manager delegates to the Context Engineer, the Architect, the Software Engineer, the DevOps Engineer, the E2E Engineer, the Prompt Engineer and the UI Reviewer. The Architect starts the Plan Reviewer once per plan scope; the Engineering Manager starts it only as a fallback. After implementation the Engineering Manager runs the Code Reviewer with @eversis-review in the same run."
+/>
 
 ## Roles by phase
 
@@ -77,12 +69,13 @@ Each role defines:
 #### Architect
 
 - **Focus:** solution design and **implementation plans** with phases, Technical Context, and acceptance checks.
-- Produces **`*.plan.md`** — the Plan Reviewer checks it, then you approve it before broad code changes.
+- Produces **`*.plan.md`** — the Architect starts the Plan Reviewer once per plan scope and appends a disposition for each BLOCKER, then you approve the plan, bound to its `Plan Revision`, before broad code changes.
 
 #### Plan Reviewer
 
 - **Focus:** adversarial stress-test of implementation plans before coding.
-- Produces **`*.plan-review.md`** with verdict `APPROVED` or `REVISIONS NEEDED`.
+- Produces **`*.plan-review.md`** with `Reviewed Plan Revision` and verdict `APPROVED` or `REVISIONS NEEDED`; each BLOCKER names one of six categories.
+- Runs once per plan scope, started by the Architect (the Engineering Manager only as a fallback).
 - Delegated via `@eversis-implement` → internal [Review Plan](../prompts/internal/review-plan) prompt.
 
 #### Engineering Manager

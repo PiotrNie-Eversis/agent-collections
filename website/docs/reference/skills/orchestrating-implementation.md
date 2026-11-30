@@ -90,7 +90,7 @@ The Engineering Manager recommends a flow in chat; the user may override.
 
 1. **Check existing artifacts first** — adequacy checklist before SKIP; create or DELTA when missing or stale.
 2. Use plan **Technical Context** when populated; otherwise delegate codebase discovery.
-3. Plan Reviewer (`@eversis-review-plan`, max 3 iterations; only blockers start another round) → you approve the plan with the review summary — the one plan gate; code starts after it. The agent asks again only when your approval is missing or the plan changed after you approved it.
+3. One plan review per plan scope: the Architect starts the Plan Reviewer (`@eversis-review-plan`) and appends a disposition for each BLOCKER; the Engineering Manager starts it only as a fallback. The Engineering Manager passes `review: start`, `review: none` or `review: dispositions <report path>` in every Architect delegation. You approve the plan with the review summary — the one plan gate; code starts after it. A change at the gate (`review: none`) or a BLOCKER fix starts no new review; a material change raises the `Plan Revision`, and the gate shows "review covers revision N, current revision N+1". Your approval is recorded as `revision <N>, <YYYY-MM-DD>` with your exact words and is valid only for that revision. The agent asks again only when your approval is missing or the plan changed in substance after you approved it.
 4. Route each plan task via the execution routing table (Software Engineer, DevOps, E2E, Prompt Engineer, UI Reviewer).
 5. **Domain skills gate** — load stack-specific skills only when `eversis-project-stack.mdc` § Agent skills policy and the plan allow it.
 6. Enforce per-item UI verification before code review.
