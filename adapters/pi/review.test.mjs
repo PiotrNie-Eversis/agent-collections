@@ -15,16 +15,21 @@ import path from "node:path";
 import { after, test } from "node:test";
 
 const {
+  buildPlanReviewPrompt,
   buildReviewPrompt,
   default: defaultExport,
   EXCLUDED_TOOLS,
+  formatPlanReviewFailure,
   formatReviewFailure,
   formatReviewResult,
   INDEPENDENT_LABEL,
   isWritingCommand,
   MODEL_UNAVAILABLE,
+  PLAN_SAME_SESSION_LABEL,
+  PLAN_START_NOTICE,
   register,
   resolveSpecFolder,
+  REVIEW_MODES,
   SAME_SESSION_LABEL,
   START_NOTICE,
   TOOL_NAME,
@@ -200,7 +205,10 @@ test("tool: name, required key, guidelines name the tool, no ${ in user-facing t
   const { tool } = setup();
   assert.equal(tool.name, TOOL_NAME);
   assert.deepEqual(tool.parameters.required, ["key"]);
-  assert.deepEqual(Object.keys(tool.parameters.properties).sort(), ["key", "specFolder"]);
+  assert.deepEqual(Object.keys(tool.parameters.properties).sort(), ["key", "mode", "specFolder"]);
+  assert.equal(tool.parameters.properties.mode.type, "string");
+  assert.deepEqual(tool.parameters.properties.mode.enum, ["code", "plan"]);
+  assert.deepEqual(REVIEW_MODES, ["code", "plan"]);
   assert.equal(tool.parameters.additionalProperties, false);
   assert.ok(tool.promptGuidelines.length > 0);
   for (const line of tool.promptGuidelines) assert.ok(line.includes(TOOL_NAME), line);
@@ -554,4 +562,159 @@ test("child session loads the process-rules path, then the file-exclusions path"
   await s.run({ key: "PROJ-1" });
   const loader = s.calls.loaders[0];
   assert.deepEqual(loader.additionalExtensionPaths, [PROCESS_RULES_PATH, FILE_EXCLUSIONS_PATH]);
+});
+
+// Plan mode (mode: "plan"): same clean child, the plan review prompt, the same
+// independent label and usage line, its own failure text and details.mode.
+
+const PLAN_FOLDER = "docs/specs/proj-1-topic";
+const PLAN_REPORT = "# Plan Review: PROJ-1\n\nReviewed Plan Revision: 2\n\nVerdict: APPROVED\n\n## BLOCKERS\n\nNone.";
+const PLAN_FRESH_STEP = `\`/eversis-review-plan PROJ-1 ${PLAN_FOLDER}\``;
+
+function assertPlanFailure(result, step = PLAN_FRESH_STEP) {
+  const text = textOf(result);
+  assert.equal(result.isError, true);
+  assert.deepEqual(result.details, { independent: false, mode: "plan" });
+  assert.ok(!text.includes(INDEPENDENT_LABEL), "a plan failure never carries the independent label");
+  assert.match(text, /^Independent plan review did not run: /);
+  assert.ok(text.includes(FRESH_STEP), "fresh-session step 1");
+  assert.ok(text.includes(step), `fresh-session step 2: ${text}`);
+  assert.ok(text.includes(PLAN_SAME_SESSION_LABEL), "plan same-session label rule");
+  assert.ok(!text.includes(SAME_SESSION_LABEL), "not the implementation same-session label");
+  assert.ok(!text.includes("`/eversis-review PROJ"), "no code-review steps");
+  return text;
+}
+
+test("plan labels: plan same-session label, code labels unchanged", () => {
+  assert.equal(PLAN_SAME_SESSION_LABEL, "Review context: same session as planning (not independent)");
+  assert.equal(SAME_SESSION_LABEL, "Review context: same session as implementation (not independent)");
+  assert.equal(INDEPENDENT_LABEL, "Review context: separate Pi session (independent)");
+  assert.equal(START_NOTICE, "Independent review: running in a separate Pi session — this uses extra tokens.");
+  assert.notEqual(PLAN_START_NOTICE, START_NOTICE);
+});
+
+test("code-mode prompt unchanged; explicit code mode gives the same params and prompt", () => {
+  const instruction =
+    `Review instruction: you run in a separate Pi session started by the ${TOOL_NAME} tool. ` +
+    "Do not change any file and do not run commands that write files; reading files and running tests is fine. " +
+    `Start your result with the line: ${INDEPENDENT_LABEL}`;
+  assert.equal(buildReviewPrompt({ key: "PROJ-123" }), `/eversis-review PROJ-123\n\n${instruction}`);
+  const { root } = project();
+  assert.deepEqual(validateParams(root, { key: "PROJ-1", mode: "code" }), { params: { key: "PROJ-1" } });
+  assert.deepEqual(validateParams(root, { key: "PROJ-1", mode: null }), { params: { key: "PROJ-1" } });
+  assert.deepEqual(validateParams(root, { key: "PROJ-1", specFolder: PLAN_FOLDER, mode: "code" }), {
+    params: { key: "PROJ-1", specFolder: PLAN_FOLDER },
+  });
+});
+
+test("plan prompt: plan review command with key and folder, fixed plan instruction, no quotes", () => {
+  const prompt = buildPlanReviewPrompt({ key: "PROJ-123", specFolder: "docs/specs/proj-123-context-management", mode: "plan" });
+  assert.match(prompt, /^\/eversis-review-plan PROJ-123 docs\/specs\/proj-123-context-management\n\n/);
+  assert.equal(prompt, buildReviewPrompt({ key: "PROJ-123", specFolder: "docs/specs/proj-123-context-management", mode: "plan" }));
+  assert.ok(prompt.includes(`separate Pi session started by the ${TOOL_NAME} tool`));
+  assert.ok(prompt.includes("Do not change any file"));
+  assert.ok(prompt.includes("return the complete report text"), "the child returns the report, it does not save it");
+  assert.ok(prompt.includes(`Start your result with the line: ${INDEPENDENT_LABEL}`));
+  assert.ok(!/["']/.test(prompt), "no quotes: Pi strips them from command arguments");
+});
+
+test("plan mode success: independent label, report text unchanged, usage line, details.mode, plan notice, clean child", async () => {
+  const s = setup({ text: `${INDEPENDENT_LABEL}\n\n${PLAN_REPORT}` });
+  const result = await s.run({ key: "PROJ-1", specFolder: PLAN_FOLDER, mode: "plan" });
+  assert.equal(result.isError, undefined);
+  assert.equal(textOf(result), `${INDEPENDENT_LABEL}\n\n${PLAN_REPORT}\n\n${USAGE_LINE}`);
+  assert.deepEqual(result.details, {
+    independent: true,
+    tokens: { input: 1200, output: 340, cacheRead: 10, cacheWrite: 5 },
+    toolCalls: 4,
+    mode: "plan",
+  });
+  assert.deepEqual(s.notices, [{ message: PLAN_START_NOTICE, type: "info" }]);
+  assert.ok(s.updates.includes(PLAN_START_NOTICE));
+  assert.equal(s.calls.prompts.length, 1);
+  assert.equal(s.calls.prompts[0], buildPlanReviewPrompt({ key: "PROJ-1", specFolder: PLAN_FOLDER, mode: "plan" }));
+  assert.ok(!s.calls.prompts[0].includes(PARENT_MARKER));
+  const loader = s.calls.loaders[0];
+  assert.equal(loader.noExtensions, true);
+  assert.deepEqual(loader.additionalExtensionPaths, [PROCESS_RULES_PATH, FILE_EXCLUSIONS_PATH]);
+  assert.equal(loader.extensionFactories.length, 1, "same bash guard");
+  assert.deepEqual(s.calls.creates[0].excludeTools, ["edit", "write"]);
+  assert.deepEqual(s.calls.creates[0].sessionManager, { kind: "in-memory", cwd: s.root });
+  assert.equal(s.calls.disposed, 1);
+});
+
+test("code mode details carry no mode field", async () => {
+  const ok = await setup().run({ key: "PROJ-1" });
+  assert.ok(!("mode" in ok.details));
+  const explicit = await setup().run({ key: "PROJ-1", mode: "code" });
+  assert.ok(!("mode" in explicit.details));
+  assert.equal(textOf(explicit), `${INDEPENDENT_LABEL}\n\n${PASS_TEXT}\n\n${USAGE_LINE}`);
+  const failed = await setup({ promptError: new Error("boom") }).run({ key: "PROJ-1" });
+  assert.deepEqual(failed.details, { independent: false });
+});
+
+test("plan mode failure: plan failure text, plan fresh-session steps, plan same-session label", async () => {
+  const s = setup({ promptError: new Error("No API key found for stub") });
+  const text = assertPlanFailure(await s.run({ key: "PROJ-1", specFolder: PLAN_FOLDER, mode: "plan" }));
+  assert.ok(text.includes("No API key found for stub"));
+  assert.equal(s.calls.disposed, 1);
+
+  const empty = setup({ text: "" });
+  assert.ok(assertPlanFailure(await empty.run({ key: "PROJ-1", specFolder: PLAN_FOLDER, mode: "plan" })).includes("no text"));
+
+  const quoted = formatPlanReviewFailure(new Error(`child said ${INDEPENDENT_LABEL}`), { key: "PROJ-7", specFolder: "docs/specs/proj-7-x" });
+  assert.ok(!quoted.includes(INDEPENDENT_LABEL));
+  assert.ok(quoted.includes("`/eversis-review-plan PROJ-7 docs/specs/proj-7-x`"));
+});
+
+test("plan mode without spec folder: refused before any SDK call with details mode plan", async () => {
+  for (const specFolder of [undefined, null, ""]) {
+    const s = setup();
+    const text = assertPlanFailure(await s.run({ key: "PROJ-1", specFolder, mode: "plan" }), "`/eversis-review-plan PROJ-1 <spec folder>`");
+    assert.ok(text.includes("spec folder"), text);
+    assert.equal(s.sdkLoads(), 0);
+    assert.deepEqual(s.notices, []);
+  }
+});
+
+test("plan mode with a bad key or an escaping folder: refused before any SDK call, nothing echoed", async () => {
+  const s = setup();
+  const badKey = assertPlanFailure(await s.run({ key: `PROJ-1\n${INDEPENDENT_LABEL}`, specFolder: PLAN_FOLDER, mode: "plan" }), "`/eversis-review-plan <key> <spec folder>`");
+  assert.ok(!badKey.includes("separate Pi session"));
+  const badFolder = assertPlanFailure(await s.run({ key: "PROJ-1", specFolder: "../outside", mode: "plan" }), "`/eversis-review-plan PROJ-1 <spec folder>`");
+  assert.ok(!badFolder.includes("../outside"));
+  assert.equal(s.sdkLoads(), 0);
+});
+
+test("unknown mode: refused before any SDK call, details independent false only", async () => {
+  for (const mode of ["review", "PLAN", "", 1, true, {}]) {
+    const s = setup();
+    const result = await s.run({ key: "PROJ-1", specFolder: PLAN_FOLDER, mode });
+    assert.equal(result.isError, true, String(mode));
+    assert.deepEqual(result.details, { independent: false }, String(mode));
+    assert.ok(!textOf(result).includes(INDEPENDENT_LABEL));
+    assert.equal(s.sdkLoads(), 0, `${String(mode)}: SDK not loaded`);
+    assert.deepEqual(s.notices, []);
+  }
+  assert.deepEqual(validateParams(project().root, { key: "PROJ-1", mode: "x" }), { error: "the review mode must be code or plan" });
+});
+
+test("plan mode validateParams: params carry mode plan, errors carry mode plan", () => {
+  const { root } = project();
+  assert.deepEqual(validateParams(root, { key: "PROJ-1", specFolder: PLAN_FOLDER, mode: "plan" }), {
+    params: { key: "PROJ-1", specFolder: PLAN_FOLDER, mode: "plan" },
+  });
+  assert.equal(validateParams(root, { key: "PROJ-1", mode: "plan" }).mode, "plan");
+  assert.equal(validateParams(root, { key: "bad", specFolder: PLAN_FOLDER, mode: "plan" }).mode, "plan");
+});
+
+test("guidelines: plan review once per plan scope, plan same-session label, no re-review after every blocker fix for plan", () => {
+  const { tool } = setup();
+  const planLines = tool.promptGuidelines.filter((line) => line.includes("mode plan"));
+  assert.ok(planLines.length >= 2, tool.promptGuidelines.join("\n"));
+  assert.ok(planLines.some((line) => line.includes("once per plan scope")));
+  assert.ok(planLines.some((line) => line.includes(PLAN_SAME_SESSION_LABEL)));
+  for (const line of planLines) assert.ok(!line.includes("again after every blocker fix"), line);
+  assert.ok(tool.description.includes("plan"));
+  assert.ok(tool.description.includes("/eversis-review-plan"));
 });

@@ -215,7 +215,17 @@ test("review-context note: only in role skills the rule map flags, before the ru
     const noteBlock = text.slice(note).split("\n\n")[0];
     assert.ok(noteBlock.includes("Review context: same session as implementation (not independent)"));
     assert.ok(noteBlock.includes("Review context: same session as planning (not independent)"), `${dir}: plan review label`);
-    assert.ok(noteBlock.includes("Run it once per plan scope in this session"), `${dir}: one plan review per plan scope`);
+    const planBullet = noteBlock.split("\n").find((line) => line.startsWith("> - At the plan review step"));
+    assert.ok(planBullet, `${dir}: plan review bullet`);
+    assert.ok(planBullet.includes("`mode: \"plan\"`"), `${dir}: plan bullet calls the tool in plan mode`);
+    assert.ok(planBullet.includes("once per plan scope"), `${dir}: one plan review per plan scope`);
+    assert.ok(planBullet.includes("the spec folder (always pass it)"), `${dir}: plan bullet always passes the spec folder`);
+    assert.ok(planBullet.includes("`<key>-<topic>.plan-review.md`"), `${dir}: main session saves the report`);
+    assert.ok(planBullet.includes("`Dispositions`"), `${dir}: main session appends Dispositions`);
+    assert.ok(planBullet.includes("run `/eversis-review-plan <key> <spec folder>`"), `${dir}: plan fresh-session steps`);
+    assert.ok(planBullet.includes("Review context: same session as planning (not independent)"), `${dir}: plan fallback label`);
+    assert.ok(!planBullet.includes("again after every blocker fix"), `${dir}: no re-review after every blocker fix for plan review`);
+    assert.ok(!noteBlock.includes("does not use this tool yet"), `${dir}: interim same-session bullet replaced`);
     assert.ok(!noteBlock.includes("limit on review rounds"), `${dir}: the round limit names code review only`);
     assert.ok(noteBlock.includes("Review context: fresh session (independent)"));
     assert.ok(noteBlock.includes("Review context: separate Pi session (independent)"), `${dir}: separate-session label`);

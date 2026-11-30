@@ -36,6 +36,22 @@
  * `runCleanRole` holds the SDK logic and is kept generic so a later runner for
  * other process roles can reuse it; only the review tool is exposed.
  *
+ * Plan mode: with `mode: "plan"` the same tool runs the plan review
+ * (`/eversis-review-plan <key> <spec folder>`, the spec folder is required) in the
+ * same kind of separate session: same runCleanRole, same excluded tools, same
+ * bash guard, same extensions. The child cannot write, so it returns the full
+ * report text; the main session saves it (without the label line and the usage
+ * line) as `<key>-<topic>.plan-review.md` and appends the Dispositions. The
+ * result has the same independent label and usage line as a code review, and
+ * `details.mode` is "plan". A failure says the independent plan review did not
+ * run, gives `/eversis-review-plan` fresh-session steps and the plan same-session
+ * label `Review context: same session as planning (not independent)`. The plan
+ * review is called once per plan scope, not again after every blocker fix.
+ * With `mode` omitted (or "code") the tool behaves exactly as before: same
+ * prompt, labels, result, failure text, notices and details (no `mode` field).
+ * This input and result contract is the take-over point for a later runner of
+ * process roles, which must keep it unchanged.
+ *
  * Pi-only: Cursor and Claude Code run review in their own sub-agents.
  * Runtime import of Pi's own SDK (`@earendil-works/pi-coding-agent`, supplied by
  * Pi when it loads this file; no npm dependency), loaded inside the tool call.
@@ -60,6 +76,13 @@ export const EXCLUDED_TOOLS: readonly string[] = ["edit", "write"];
 export const MODEL_UNAVAILABLE = "the model is not available to a clean session";
 export const START_NOTICE =
   "Independent review: running in a separate Pi session — this uses extra tokens.";
+/** Label for a plan review done in the planning session (plan-mode fallback). */
+export const PLAN_SAME_SESSION_LABEL = "Review context: same session as planning (not independent)";
+/** Start notice of a plan-mode run. */
+export const PLAN_START_NOTICE =
+  "Independent plan review: running in a separate Pi session — this uses extra tokens.";
+/** Review modes; `code` is the default when `mode` is omitted. */
+export const REVIEW_MODES: readonly string[] = ["code", "plan"];
 
 const PROCESS_RULES_FILE = "eversis-process-rules.ts";
 const FILE_EXCLUSIONS_FILE = "eversis-file-exclusions.ts";
@@ -76,9 +99,26 @@ const REVIEW_INSTRUCTION =
   `Review instruction: you run in a separate Pi session started by the ${TOOL_NAME} tool. ` +
   "Do not change any file and do not run commands that write files; reading files and running tests is fine. " +
   `Start your result with the line: ${INDEPENDENT_LABEL}`;
+/**
+ * Fixed text after the plan review command, with no quote characters for the
+ * same reason. The child has no write tools, so it returns the report text and
+ * the main session saves it.
+ */
+const PLAN_REVIEW_INSTRUCTION =
+  `Plan review instruction: you run in a separate Pi session started by the ${TOOL_NAME} tool. ` +
+  "Do not change any file and do not run commands that write files; reading files is fine. " +
+  "Do not save the report: return the complete report text of this review block as your final message, " +
+  "so the role that started the review saves it verbatim. " +
+  `Start your result with the line: ${INDEPENDENT_LABEL}`;
 
-/** Tool parameters, as the model sends them. */
-export type ReviewParams = { key: string; specFolder?: string };
+/** Review mode: `code` (default) runs /eversis-review, `plan` runs /eversis-review-plan. */
+export type ReviewMode = "code" | "plan";
+
+/**
+ * Tool parameters, as the model sends them.
+ * `mode` is set only for a plan review; code mode leaves it out.
+ */
+export type ReviewParams = { key: string; specFolder?: string; mode?: ReviewMode };
 
 /** Token counts of one child session. */
 export interface RoleTokens {
@@ -244,30 +284,54 @@ export function resolveSpecFolder(
 /**
  * The checked parameters, or the reason they are refused. Runs before any SDK
  * call; the values come from the model and are untrusted.
+ * `mode` is checked first: an unknown value is refused (the error has no
+ * `mode`); omitted, null or "code" is code mode and the result has no `mode`
+ * field. In plan mode every error carries `mode: "plan"`, and the spec folder is
+ * required.
  */
 export function validateParams(
   cwd: string,
   params: unknown,
-): { params: ReviewParams } | { error: string } {
-  const raw = (params ?? {}) as { key?: unknown; specFolder?: unknown };
+): { params: ReviewParams } | { error: string; mode?: "plan" } {
+  const raw = (params ?? {}) as { key?: unknown; specFolder?: unknown; mode?: unknown };
+  if (raw.mode !== undefined && raw.mode !== null && raw.mode !== "code" && raw.mode !== "plan") {
+    return { error: "the review mode must be code or plan" };
+  }
+  const plan = raw.mode === "plan";
+  const refuse = (error: string) => (plan ? { error, mode: "plan" as const } : { error });
   const problem = keyProblem(raw.key);
-  if (problem) return { error: problem };
+  if (problem) return refuse(problem);
   const key = raw.key as string;
   if (raw.specFolder === undefined || raw.specFolder === null || raw.specFolder === "") {
+    if (plan) return refuse("a plan review needs the spec folder under docs/specs/");
     return { params: { key } };
   }
   const resolved = resolveSpecFolder(cwd, raw.specFolder);
-  if ("error" in resolved) return { error: resolved.error };
-  return { params: { key, specFolder: resolved.folder } };
+  if ("error" in resolved) return refuse(resolved.error);
+  return plan
+    ? { params: { key, specFolder: resolved.folder, mode: "plan" } }
+    : { params: { key, specFolder: resolved.folder } };
 }
 
 /**
  * The child's only prompt: the review command with the key (and folder), then
  * the fixed instruction. Nothing from the parent session. Pure.
+ * In plan mode it is the plan review prompt (see buildPlanReviewPrompt).
  */
 export function buildReviewPrompt(params: ReviewParams): string {
+  if (params.mode === "plan") return buildPlanReviewPrompt(params);
   const args = params.specFolder ? `${params.key} ${params.specFolder}` : params.key;
   return `/eversis-review ${args}\n\n${REVIEW_INSTRUCTION}`;
+}
+
+/**
+ * The child's only prompt in plan mode: the plan review command with the key
+ * and the spec folder, then the fixed plan instruction. Nothing from the parent
+ * session. Pure.
+ */
+export function buildPlanReviewPrompt(params: ReviewParams): string {
+  const args = params.specFolder ? `${params.key} ${params.specFolder}` : params.key;
+  return `/eversis-review-plan ${args}\n\n${PLAN_REVIEW_INSTRUCTION}`;
 }
 
 /** The usage line of a successful run. Pure. */
@@ -325,6 +389,34 @@ export function formatReviewFailure(error: unknown, params: Partial<ReviewParams
     `2. Run \`/eversis-review ${key}\` (optionally add the spec folder or plan path, for example \`/eversis-review ${key} ${folder}\`).`,
     "",
     `Any review done in this session instead must start with \`${SAME_SESSION_LABEL}\` and must not be presented as independent.`,
+  ].join("\n");
+  return stripIndependentLabel(text);
+}
+
+/**
+ * The tool result text when the independent plan review did not run: the
+ * reason, the fresh-session steps with `/eversis-review-plan` and the plan
+ * same-session label rule. Same input rules as formatReviewFailure: only
+ * validated values are shown, and the text never contains the independent
+ * label. Pure.
+ */
+export function formatPlanReviewFailure(error: unknown, params: Partial<ReviewParams>): string {
+  const reason = stripIndependentLabel(reasonOf(error));
+  const key = typeof params.key === "string" && keyProblem(params.key) === undefined ? params.key : "<key>";
+  const folder =
+    typeof params.specFolder === "string" &&
+    params.specFolder.startsWith(SPECS_PREFIX) &&
+    SAFE_FOLDER_RE.test(params.specFolder)
+      ? params.specFolder
+      : "<spec folder>";
+  const text = [
+    `Independent plan review did not run: ${reason}.`,
+    "",
+    "Next step for an independent plan review:",
+    "1. Start a new Pi session in the project root.",
+    `2. Run \`/eversis-review-plan ${key} ${folder}\` (the spec folder holds the plan).`,
+    "",
+    `Any plan review done in this session instead must start with \`${PLAN_SAME_SESSION_LABEL}\` and must not be presented as independent.`,
   ].join("\n");
   return stripIndependentLabel(text);
 }
@@ -479,11 +571,15 @@ export function register(pi: ExtensionAPI, config: ReviewConfig): void {
     description:
       "Runs the Agent Collections code review (/eversis-review) for a ticket in a separate Pi session " +
       "that has not seen this conversation, and returns its PASS / BLOCKER / SUGGESTION result with " +
-      "token usage. The review session cannot edit files. Uses extra tokens.",
-    promptSnippet: `${TOOL_NAME}: run the code review for a ticket in a separate, clean Pi session.`,
+      "token usage. The review session cannot edit files. Uses extra tokens. " +
+      "Two modes: code (default) runs the code review; plan runs the plan review (/eversis-review-plan, " +
+      "spec folder required) and returns the full report text for this session to save.",
+    promptSnippet: `${TOOL_NAME}: run the code review (or, with mode plan, the plan review) for a ticket in a separate, clean Pi session.`,
     promptGuidelines: [
       `At the Review stage of an Implement run, and again after every blocker fix, call ${TOOL_NAME} with the ticket key (and the spec folder when known) instead of reviewing the change yourself.`,
       `If ${TOOL_NAME} reports that the independent review did not run, say so, give its fresh-session steps, and never present a review done in this session as independent.`,
+      `At the plan review step, call ${TOOL_NAME} with mode plan, the ticket key and the spec folder once per plan scope (not again after a blocker fix or a change at the plan gate, only when the person asks for a new plan review); save the returned report without its first label line and its last usage line as <key>-<topic>.plan-review.md and append Dispositions in this session.`,
+      `If ${TOOL_NAME} in mode plan reports that the independent plan review did not run, say so, give its fresh-session steps, and start any plan review done in this session with ${PLAN_SAME_SESSION_LABEL}.`,
     ],
     parameters: {
       type: "object",
@@ -492,6 +588,11 @@ export function register(pi: ExtensionAPI, config: ReviewConfig): void {
         specFolder: {
           type: "string",
           description: "Optional spec folder under docs/specs/, for example docs/specs/proj-123-topic.",
+        },
+        mode: {
+          type: "string",
+          enum: ["code", "plan"],
+          description: "Optional review mode: code (default) or plan. Plan mode requires specFolder.",
         },
       },
       required: ["key"],
@@ -509,11 +610,19 @@ export function register(pi: ExtensionAPI, config: ReviewConfig): void {
         // Only a key that passed its check is shown; the folder never is (B1).
         const rawKey = (params as { key?: unknown } | null | undefined)?.key;
         const shown = typeof rawKey === "string" && keyProblem(rawKey) === undefined ? { key: rawKey } : {};
+        if (checked.mode === "plan") {
+          return textResult(formatPlanReviewFailure(new Error(checked.error), shown), { independent: false, mode: "plan" }, true);
+        }
         return textResult(formatReviewFailure(new Error(checked.error), shown), { independent: false }, true);
       }
       const reviewParams = checked.params;
-      if (ctx.hasUI) ctx.ui.notify(START_NOTICE, "info");
-      onUpdate?.(textResult(START_NOTICE, {}));
+      // Plan mode adds `mode` to details and uses its own notice and failure text;
+      // code mode keeps the details, notice and failure text it always had.
+      const plan = reviewParams.mode === "plan";
+      const modeDetails: Record<string, unknown> = plan ? { mode: "plan" } : {};
+      const notice = plan ? PLAN_START_NOTICE : START_NOTICE;
+      if (ctx.hasUI) ctx.ui.notify(notice, "info");
+      onUpdate?.(textResult(notice, {}));
       try {
         const sdk = await config.loadSdk();
         const result = await runCleanRole(sdk, {
@@ -534,8 +643,12 @@ export function register(pi: ExtensionAPI, config: ReviewConfig): void {
           independent: true,
           tokens: result.tokens,
           toolCalls: result.toolCalls,
+          ...modeDetails,
         });
       } catch (error) {
+        if (plan) {
+          return textResult(formatPlanReviewFailure(error, reviewParams), { independent: false, ...modeDetails }, true);
+        }
         return textResult(formatReviewFailure(error, reviewParams), { independent: false }, true);
       }
     },

@@ -130,12 +130,23 @@ The extension `.pi/extensions/eversis-review.ts` registers one tool, `eversis_in
 
 **When it cannot run:** on any failure (no model, a model not available to a clean session, a session error, an abort, an empty answer) the tool result says `Independent review did not run: <reason>.` and gives the fresh-session steps below. The result never carries the independent label, and a review the agent then does in the same session must start with the same-session label.
 
+### Plan review in a separate Pi session
+
+The same tool runs the plan review before the plan gate. The agent calls `eversis_independent_review` with `mode: "plan"`, the ticket key and the spec folder (required in plan mode). The tool runs `/eversis-review-plan <key> <spec folder>` in a separate Pi session of the same kind as the code review: it starts empty, has no `edit` or `write` tool, has the same `bash` guard, and loads the same two extensions. Without `mode` (or with `mode: "code"`) the tool runs the code review exactly as above.
+
+- **Once per plan scope:** the agent calls plan mode once for a plan scope. It does not call it again after a blocker fix or after a change you ask for at the plan gate; it calls it again only when you ask for a new plan review, or for a new plan scope.
+- **The main session saves the report:** the review session cannot write files, so it returns the full report text. The result starts with `Review context: separate Pi session (independent)` and ends with the `Review usage:` line, like a code review. The main session saves the text between those two lines, unchanged, as `<key>-<topic>.plan-review.md` next to the plan (a new block at the end when the file exists), appends `Dispositions`, and shows the label and usage lines at the plan gate.
+- **When it cannot run:** the result says `Independent plan review did not run: <reason>.`, gives the fresh-session steps with `/eversis-review-plan <key> <spec folder>`, and never carries the independent label. A plan review the agent then does in the main session starts with `Review context: same session as planning (not independent)`.
+- **Token cost:** one more clean Pi session per plan scope, with its own notice and usage line.
+- **Contract:** the input (`key`, `specFolder`, `mode`), the result lines, the failure text and the `details` (`mode: "plan"` in plan mode only) are the take-over point for a later Pi runner of process roles, which must keep them unchanged.
+
 ### Review context labels
 
 The generator makes this visible. Rules flagged `review_context_note: true` in [`rule-map.yaml`](./rule-map.yaml) (`eversis-engineering-manager`, `eversis-code-reviewer`) get a Pi host note at the top of their role skill. With it, every review result in Pi starts with one line:
 
 - `Review context: separate Pi session (independent)` — the review ran through `eversis_independent_review`;
 - `Review context: same session as implementation (not independent)` — the session that implemented or edited the change also reviewed it (for example after the tool reported a failure);
+- `Review context: same session as planning (not independent)` — the planning session reviewed its own plan (only after plan mode reported that the plan review did not run);
 - `Review context: fresh session (independent)` — a new session that did not implement it.
 
 After a same-session review the result ends with the next step, and at Fine the QA comment draft repeats the `Review context:` line under **Automation & Technical Notes**.
