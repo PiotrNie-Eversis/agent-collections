@@ -1,6 +1,6 @@
 {
   "name": "agent-collections",
-  "version": "0.0.1",
+  "version": "0.5.0",
   "private": true,
   "description": "Agent Collections — vendor-neutral multi-agent framework core",
   "scripts": {
@@ -17,6 +17,8 @@
     "website:build": "npm --prefix website run build",
     "website:changelog:sync": "node scripts/sync-changelog.mjs",
     "website:changelog:check": "node scripts/sync-changelog.mjs --check",
-    "release:master": "node scripts/release-master.mjs"
+    "website:diagrams:check": "node scripts/check-docs-diagrams.mjs",
+    "release:master": "node scripts/release-master.mjs",
+    "release:version": "node scripts/release-version.mjs"
   }
 }

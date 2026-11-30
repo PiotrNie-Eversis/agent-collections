@@ -143,7 +143,7 @@ grep -q "ALLOW_MIXED_COMMIT=1" <<< "$err" || fail "mixed message should mention 
 g restore --staged docs/specs/proj-4/a.md
 g commit -q -m "core only" || fail "hook should allow a core-only commit on develop"
 g add docs/specs/proj-4/a.md
-g commit -q -m "docs(proj-4)" || fail "hook should allow a work-only-only commit on develop"
+g commit -q -m "docs(proj-4)" || fail "hook should allow a work-only commit on develop"
 echo "specs readme v2" > docs/specs/README.md && echo "a2" > adapters/x/a.md
 g add docs/specs/README.md adapters/x/a.md
 g commit -q -m "readme + core" || fail "hook should treat docs/specs/README.md as core"
@@ -163,6 +163,87 @@ if ALLOW_MIXED_COMMIT=1 g commit -q -m "spec on master" 2>/dev/null; then
 fi
 g reset -q && rm -rf docs/specs/proj-6
 ok "mixed commits rejected off master (incl. deletions, detached HEAD); single-group, README and ALLOW_MIXED_COMMIT pass; master block unchanged"
+
+echo "Case 9b: pre-commit hook treats a rename across core and work-only paths as mixed"
+# diff.renames=true forces rename detection on, so the hook must turn it off
+# itself to see both the old and the new path.
+g switch -q develop
+mkdir -p adapters/r && echo "r1" > adapters/r/r.md && g add adapters/r/r.md
+g commit -q -m "core file to move" || fail "hook should allow a core-only commit"
+mkdir -p docs/specs/proj-7
+g mv adapters/r/r.md docs/specs/proj-7/r.md
+err="$(g -c diff.renames=true commit -q -m "move core into specs" 2>&1 >/dev/null)" \
+  && fail "hook should reject a rename from core into a work-only path"
+grep -qx "  adapters/r/r.md" <<< "$err" || fail "rename message should list the old core path"
+grep -qx "  docs/specs/proj-7/r.md" <<< "$err" || fail "rename message should list the new work-only path"
+g reset -q --hard
+mkdir -p docs/specs/proj-7 && echo "s7" > docs/specs/proj-7/s.md && g add docs/specs/proj-7/s.md
+g commit -q -m "docs(proj-7)" || fail "hook should allow a work-only commit"
+g mv docs/specs/proj-7/s.md adapters/r/s.md
+if g -c diff.renames=true commit -q -m "move spec into core" 2>/dev/null; then
+  fail "hook should reject a rename from a work-only path into core"
+fi
+g reset -q --hard
+g mv adapters/r/r.md adapters/r/r2.md
+g -c diff.renames=true commit -q -m "rename within core" || fail "hook should allow a rename within core"
+mkdir -p docs/specs/proj-8
+g mv docs/specs/proj-7/s.md docs/specs/proj-8/s.md
+g -c diff.renames=true commit -q -m "rename within work-only" || fail "hook should allow a rename within work-only paths"
+g switch -q master
+mkdir -p docs/specs/proj-9
+g mv core.txt docs/specs/proj-9/core.txt
+if g -c diff.renames=true commit -q -m "move core into specs on master" 2>/dev/null; then
+  fail "hook should block a rename into a work-only path on master"
+fi
+g reset -q --hard && rm -rf docs/specs/proj-9
+[[ -z "$(git status --porcelain --untracked-files=no)" ]] || fail "Case 9b should leave no tracked changes"
+ok "renames across groups rejected both ways (old and new path listed); renames within a group pass; master block covers renames"
+
+echo "Case 9c: pre-commit hook skips the mixed check while a merge is in progress, but not the master block"
+# A merge commit's diff against the first parent can mix core and work-only
+# paths that were committed separately on the merged branch.
+# The master step proves the hook skips the mixed check for a merge
+# (MERGE_HEAD) only after the master|main block, so work-only paths
+# still fail on master.
+g switch -q develop
+g switch -q -c merge-nc
+echo "nc" > merge-nc.txt && g add merge-nc.txt && g commit -q -m "core on merge-nc" || fail "core commit on merge-nc"
+mkdir -p docs/specs/proj-11 && echo "s11" > docs/specs/proj-11/a.md && g add docs/specs/proj-11/a.md
+g commit -q -m "docs(proj-11)" || fail "work-only commit on merge-nc"
+g switch -q develop
+g merge -q --no-ff --no-commit merge-nc >/dev/null 2>&1 || fail "merge --no-commit without a conflict should stop before committing"
+git rev-parse -q --verify MERGE_HEAD >/dev/null || fail "--no-commit merge should be in progress"
+err="$(g commit -q --no-edit 2>&1 >/dev/null)" || fail "finishing a --no-commit merge should pass the hook: ${err}"
+[[ "$(git log -1 --format=%P | wc -w | tr -d ' ')" == "2" ]] || fail "--no-commit merge should produce a merge commit"
+echo "base" > merge-core.txt && g add merge-core.txt
+g commit -q -m "merge base" || fail "hook should allow a core-only commit"
+g switch -q -c merge-src
+echo "src" > merge-core.txt && g commit -q -am "core on merge-src" || fail "core commit on merge-src"
+mkdir -p docs/specs/proj-10 && echo "s10" > docs/specs/proj-10/a.md && g add docs/specs/proj-10/a.md
+g commit -q -m "docs(proj-10)" || fail "work-only commit on merge-src"
+g switch -q develop
+g switch -q -c merge-dst
+echo "dst" > merge-core.txt && g commit -q -am "core on merge-dst" || fail "core commit on merge-dst"
+if g merge -q --no-edit merge-src >/dev/null 2>&1; then fail "merge should stop on a conflict"; fi
+git rev-parse -q --verify MERGE_HEAD >/dev/null || fail "merge should be in progress"
+echo "resolved" > merge-core.txt && g add merge-core.txt
+err="$(g commit -q --no-edit 2>&1 >/dev/null)" || fail "finishing a conflicted merge should pass the hook: ${err}"
+[[ "$(git log -1 --format=%P | wc -w | tr -d ' ')" == "2" ]] || fail "conflicted merge should produce a merge commit"
+g switch -q master
+g switch -q -c merge-to-master
+mkdir -p docs/specs/proj-12 && echo "s12" > docs/specs/proj-12/a.md && g add docs/specs/proj-12/a.md
+g commit -q -m "docs(proj-12)" || fail "work-only commit on merge-to-master"
+g switch -q master
+m="$(git rev-parse master)"
+g merge -q --no-ff --no-commit merge-to-master >/dev/null 2>&1 || fail "merge --no-commit on master should stop before committing"
+git rev-parse -q --verify MERGE_HEAD >/dev/null || fail "merge on master should be in progress"
+err="$(g commit -q --no-edit 2>&1 >/dev/null)" && fail "hook should block work-only paths on master during a merge"
+grep -q "work-only paths cannot be committed on 'master'" <<< "$err" || fail "master merge message should name the master block: ${err}"
+g merge --abort
+git rev-parse -q --verify MERGE_HEAD >/dev/null && fail "merge --abort should end the merge on master"
+[[ "$(git rev-parse master)" == "$m" ]] || fail "blocked merge moved master"
+[[ -z "$(git status --porcelain --untracked-files=no)" ]] || fail "Case 9c should leave no tracked changes"
+ok "finishing a merge (--no-commit or conflicted) is not rejected as mixed off master; the master block still applies during a merge"
 
 # --- Copy mode (default) ------------------------------------------------------
 # A fresh repository: master gets a first snapshot (the base), then develop

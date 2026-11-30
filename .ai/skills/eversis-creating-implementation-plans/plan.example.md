@@ -9,6 +9,7 @@
 | Description      | <task-description>      |
 | Priority         | <priority>              |
 | Related Research | <link-to-research-file> |
+| Plan Revision    | 1                       |
 
 ## Wildly Important Goal
 
@@ -215,7 +216,13 @@ Potential improvements identified during planning that are not part of the curre
 
 ## Human gates
 
-Numbered list of every human-approval gate this task passes through, in order. Strike through a gate once closed, and quote the user's literal closing phrase — do not paraphrase — as evidence:
+Numbered list of every human-approval gate this task passes through, in order. Strike through a gate once closed, and quote the user's literal closing phrase — do not paraphrase — as evidence.
+
+Find the plan gate by its text ("Approve this plan"), not by its number. When the person approves, strike through the whole gate text and add the `Plan Revision` they approved, the date and their literal quote:
+`` 2. ~~Approve this plan (with the plan-review summary)~~ — revision <N>, <YYYY-MM-DD> (`<exact quote>`) ``.
+When the person stops the plan, do not strike it through; record the stop the same way:
+`` 2. Approve this plan (with the plan-review summary) — stopped, revision <N>, <YYYY-MM-DD> (`<exact quote>`) ``.
+The approval is valid only while `revision <N>` equals the current `Plan Revision` in `Task Details`. Leave the plan gate open (not struck through) until the person closes it:
 
 1. ~~Approve research~~ — done (`<exact quote>`)
 2. Approve this plan (with the plan-review summary)

@@ -13,6 +13,12 @@
 #      stages both work-only paths and core paths (deletions count). Commit the
 #      core first, then the work-only paths (docs(ac-n), then docs(context)).
 #      Deliberate exception: ALLOW_MIXED_COMMIT=1 git commit ...
+#      Renames are read as a deletion of the old path plus an addition of the
+#      new one (--no-renames), so moving a file between core and work-only
+#      paths (either way) counts as mixed.
+#      Merge exception: while a merge is in progress (MERGE_HEAD exists, e.g.
+#      finishing a conflicted merge with `git commit`), this check is skipped,
+#      because a merge commit's diff against the first parent mixes both groups.
 #
 # `git commit --no-verify` bypasses all hooks.
 #
@@ -48,10 +54,16 @@ esac
 # Other branches: reject a commit that mixes work-only and core paths.
 [[ "${ALLOW_MIXED_COMMIT:-}" == "1" ]] && exit 0
 
+# Finishing a merge: its diff against the first parent mixes both groups by
+# nature, so the mixed check does not apply.
+if git rev-parse -q --verify MERGE_HEAD >/dev/null; then
+  exit 0
+fi
+
 load_release_exclude_specs
 
 staged_names() {
-  git -c core.quotePath=false diff --cached --name-only --diff-filter=ACMRD "$@" | LC_ALL=C sort -u
+  git -c core.quotePath=false diff --cached --no-renames --name-only --diff-filter=ACMRD "$@" | LC_ALL=C sort -u
 }
 
 all_staged="$(staged_names)"

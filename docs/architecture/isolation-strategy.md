@@ -72,13 +72,14 @@ When a tool is **installed**, it indexes its **own** packaging and must **exclud
 
 | Path class | Cursor | Claude Code | OpenCode (placeholder) | Pi |
 |------------|--------|-------------|------------------------|----|
-| `.cursor/**` (rules, commands, prompts mirrors if any) | **Index** (own) | **Exclude** | **Exclude** | deferred (AC-113) |
-| Root `CLAUDE.md` and Claude-only config fragments | **Exclude** | **Index** (own) | **Exclude** | deferred (AC-113) |
-| `opencode.json` / `opencode.jsonc`, `adapters/opencode/**` | **Exclude** | **Exclude** | **Index** (own) | deferred (AC-113) |
-| Secrets / build / `node_modules` / large artifacts | **Exclude** | **Exclude** | **Exclude** | deferred (AC-113) |
-| Application trees (`apps/**`, `packages/**`) | Per **area profile** (§5), not per tool brand | Same | Same (plus `instructions` → `.ai/rules` as configured) | deferred (AC-113) |
+| `.cursor/**` (rules, commands, prompts mirrors if any) | **Index** (own) | **Exclude** | **Exclude** | **Exclude** |
+| Root `CLAUDE.md` and Claude-only config fragments | **Exclude** | **Index** (own) | **Exclude** | Not excluded (Pi reads `CLAUDE.md` as its context file when there is no `AGENTS.md`) |
+| `opencode.json` / `opencode.jsonc`, `adapters/opencode/**` | **Exclude** | **Exclude** | **Index** (own) | **Exclude** |
+| `.pi/**` (Pi packaging) | **Exclude** | **Exclude** | **Exclude** | **Index** (own) |
+| Secrets / build / `node_modules` / large artifacts | **Exclude** | **Exclude** | **Exclude** | **Exclude** |
+| Application trees (`apps/**`, `packages/**`) | Per **area profile** (§5), not per tool brand | Same | Same (plus `instructions` → `.ai/rules` as configured) | Same (area excludes written into `.piignore`) |
 
-**Pi:** no Pi ignore file ships yet (deferred, AC-113), so the Pi column has no rule today.
+**Pi:** Pi reads no ignore file itself. The installer writes `.piignore` (AC-113), and the generated extension `.pi/extensions/eversis-file-exclusions.ts` enforces it in Pi's tools: exact blocks for `read` / `edit` / `write` and explicit `grep` / `ls` paths, filtered `grep` / `find` / `ls` results, a check of pdf-reader MCP calls, and a heuristic shell check. The shell check is not a guarantee; see `adapters/pi/README.md` "File exclusions".
 
 **Single-tool install:** only that tool’s packaging row applies; still apply secrets/build excludes and the chosen area profile.
 
@@ -173,25 +174,28 @@ Reduction must **cut noise**, not erase project orientation. Keep a small, dense
 
 ### 8.1 Synchronized ignore files
 
-**Status:** Materialized in this repository’s **root** as `.cursorignore`, `.claudeignore`, and `.opencodeignore`. Hand-maintained triad — same path **classes**, tool-idiomatic syntax. No generator / no `adapters/sync.mjs` involvement.
+**Status:** Materialized in this repository’s **root** as four files: `.cursorignore`, `.claudeignore`, `.opencodeignore` and `.piignore` (the fourth, for Pi, added by AC-113). Hand-maintained — same path **classes**, tool-idiomatic syntax. The `# --- Agent Collections: secrets / build ---` section is identical line for line in all four files; a drift test (`scripts/lib/setup-agent-collections/merge-ignore-triad.test.mjs`) fails when it differs. Only the `# --- Agent Collections: other-tool packaging ---` section differs per tool. No generator / no `adapters/sync.mjs` involvement.
 
 **Scope of the framework-repo triad:** §4 cross-tool packaging + secrets/build only. **Heavy-infra** (§6) and abstract `apps/**` area excludes are **not** in the root triad (consumer follow-up — see §8.2). Align §6 defaults in consumer profiles or later templates when ignore is the right mechanism.
 
 **Installer contract (5.2 / Q5):** Framework classes are merge-friendly (labeled sections). The installer (`scripts/lib/setup-agent-collections/merge-ignore-triad.mjs`) **merges missing** framework entries into consumer ignore files for the selected tools, inside an `# agent-collections framework [begin]` / `[end]` block, and **must not wipe** consumer-owned content without explicit opt-in (same rule as project-owned stack files). Area-profile excludes are merged the same way (`apply-area-ignore.mjs`, `# agent-collections area-scope` block).
 
-**Claude Code enforcement caveat:** `.claudeignore` is **not** read by Claude Code — it is not a supported ignore file for that tool (tracked upstream: [#579](https://github.com/anthropics/claude-code/issues/579), [#4160](https://github.com/anthropics/claude-code/issues/4160), [#29455](https://github.com/anthropics/claude-code/issues/29455)). For Claude Code, `.claudeignore` now serves as the **class source of truth only** — the installer's `merge_claude_settings` reads it and regenerates `permissions.deny` in `.claude/settings.json` on every run (see `scripts/lib/setup-agent-collections/claude-settings-merge.sh` / `.mjs`), which is the mechanism Claude Code actually enforces (a hard tool-use denial, not a context-loading filter).
+**Exact re-allow rule (AC-113):** a person's own line (outside the framework block) that is the exact negation of a framework line (for example `!package-lock.json` or `!*.pdf`) drops that line from the framework block, so the class becomes readable for that agent. Framework `!` lines (for example `!.env.example`) are always written. The rule works per file: a re-allow in `.piignore` changes only Pi, so the person adds the line to each installed agent's file. A narrower re-allow (for example a single folder) does not win, because the framework block comes last and gitignore uses "last match wins".
 
-#### Required class checklist (sync across the triad)
+**Claude Code enforcement caveat:** `.claudeignore` is **not** read by Claude Code — it is not a supported ignore file for that tool (tracked upstream: [#579](https://github.com/anthropics/claude-code/issues/579), [#4160](https://github.com/anthropics/claude-code/issues/4160), [#29455](https://github.com/anthropics/claude-code/issues/29455)). For Claude Code, `.claudeignore` now serves as the **class source of truth only** — the installer's `merge_claude_settings` reads it and regenerates `permissions.deny` in `.claude/settings.json` on every run (see `scripts/lib/setup-agent-collections/claude-settings-merge.sh` / `.mjs`), which is the mechanism Claude Code actually enforces (a hard tool-use denial, not a context-loading filter). `permissions.deny` has no exceptions, so `!` lines are skipped: Claude Code keeps denying `.env.example` while the other agents allow it. An exact re-allow still works for Claude Code, because the dropped framework line never reaches the merged `.claudeignore`. `permissions.deny` also cannot restrict an MCP tool by path, so MCP file readers (pdf-reader) are not path-restricted in Claude Code or Cursor and can read `.env`; Pi checks pdf-reader calls against `.piignore`. A follow-up (limit pdf-reader to document folders, for example with its `--allow-dir` option or `MCP_PDF_ALLOWED_DIRS`) is proposed.
 
-| Class | `.cursorignore` | `.claudeignore` | `.opencodeignore` | Pi |
-|-------|-----------------|-----------------|-------------------|----|
-| Secrets / build (`node_modules/`, `dist/`, `build/`, `.env*`, keys, …) | Exclude | Exclude | Exclude | deferred (AC-113) |
-| `.cursor/` | *(own — do not exclude)* | Exclude | Exclude | deferred (AC-113) |
-| `CLAUDE.md` | Exclude | *(own — do not exclude)* | Exclude | deferred (AC-113) |
-| `opencode.json` / `opencode.jsonc`, `adapters/opencode/` | Exclude | Exclude | *(own — do not exclude)* | deferred (AC-113) |
-| Heavy-infra / `apps/**` area paths | **Absent** in framework root | **Absent** | **Absent** | deferred (AC-113) |
+#### Required class checklist (sync across the four files)
 
-Implementer check: after edits, confirm the three files still encode the same classes (not necessarily identical line text).
+| Class | `.cursorignore` | `.claudeignore` | `.opencodeignore` | `.piignore` |
+|-------|-----------------|-----------------|-------------------|-------------|
+| Secrets / build (`node_modules/`, `dist/`, `build/`, `.env*`, keys, lockfiles, logs, video, audio, PDFs, archives, source maps, minified files; images stay readable) | Exclude | Exclude | Exclude | Exclude |
+| `.cursor/` | *(own — do not exclude)* | Exclude | Exclude | Exclude |
+| `CLAUDE.md` | Exclude | *(own — do not exclude)* | Exclude | Not excluded (Pi context file) |
+| `opencode.json` / `opencode.jsonc`, `adapters/opencode/` | Exclude | Exclude | *(own — do not exclude)* | Exclude |
+| `.pi/` | Exclude | Exclude | Exclude | *(own — do not exclude)* |
+| Heavy-infra / `apps/**` area paths | **Absent** in framework root | **Absent** | **Absent** | **Absent** |
+
+Implementer check: after edits, confirm the four files still encode the same classes and that the shared `secrets / build` section is identical line for line (`node --test scripts/lib/setup-agent-collections/merge-ignore-triad.test.mjs`).
 ### 8.2 Monorepo area glob scoping
 
 Deliver profile-driven path scoping that:

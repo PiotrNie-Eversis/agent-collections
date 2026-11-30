@@ -1,7 +1,8 @@
 /**
  * Tests for the Claude Code role subagent generator (generate-agents.mjs),
- * the hooks generator (generate-hooks.mjs) and the spec artifact hook
- * launcher it writes (assets/eversis-validate-spec.cjs).
+ * the hooks generator (generate-hooks.mjs) and the two launchers it writes:
+ * the spec artifact hook launcher (assets/eversis-validate-spec.cjs) and the
+ * Plan Reviewer write guard (assets/eversis-plan-review-guard.cjs).
  *
  * Launcher runs use a throwaway project under the OS temp dir with its own
  * copy of the validator and templates, and a process cwd outside the
@@ -21,8 +22,13 @@ import { after, describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { fileURLToPath } from "node:url";
 
-import { GENERATED_MARKER as AGENT_MARKER, loadAgentMap, parseAgentMapYaml } from "./generate-agents.mjs";
-import { GENERATED_MARKER as HOOK_MARKER } from "./generate-hooks.mjs";
+import {
+  GENERATED_MARKER as AGENT_MARKER,
+  buildAgentContent,
+  loadAgentMap,
+  parseAgentMapYaml,
+} from "./generate-agents.mjs";
+import { GENERATED_MARKER as HOOK_MARKER, HOOK_SOURCES, buildHookContent } from "./generate-hooks.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO = path.resolve(__dirname, "..", "..");
@@ -30,6 +36,9 @@ const AGENTS_GENERATOR = path.join(__dirname, "generate-agents.mjs");
 const HOOKS_GENERATOR = path.join(__dirname, "generate-hooks.mjs");
 const LAUNCHER_ASSET = path.join(__dirname, "assets", "eversis-validate-spec.cjs");
 const LAUNCHER_REL = path.join(".claude", "hooks", "eversis-validate-spec.cjs");
+const GUARD_ASSET = path.join(__dirname, "assets", "eversis-plan-review-guard.cjs");
+const GUARD_REL = path.join(".claude", "hooks", "eversis-plan-review-guard.cjs");
+const GUARD_SELF_TEST_OK = "eversis-plan-review-guard self-test: ok";
 const FRAMEWORK_FILES = [
   "scripts/validate-spec-artifacts.mjs",
   ".ai/skills/eversis-task-analysing/research.example.md",
@@ -69,11 +78,16 @@ function run(script, args, options = {}) {
   });
 }
 
+/**
+ * Runs the hooks generator and checks that it wrote both launchers.
+ * Returns the spec launcher path (the guard is at GUARD_REL under out).
+ */
 function generateHooks(out, prefix) {
   const args = ["--out", out];
   if (prefix !== undefined) args.push("--framework-prefix", prefix);
   const result = run(HOOKS_GENERATOR, args);
   assert.equal(result.status, 0, result.stderr);
+  assert.ok(fs.existsSync(path.join(out, GUARD_REL)), "the guard launcher was not written");
   return path.join(out, LAUNCHER_REL);
 }
 
@@ -720,6 +734,44 @@ describe("hooks generator", () => {
     assert.ok(!fs.existsSync(path.join(dir, "eversis-old.cjs")));
     assert.ok(fs.existsSync(path.join(dir, "eversis-mine.cjs")));
     assert.ok(fs.existsSync(path.join(dir, "eversis-validate-spec.cjs")));
+    assert.ok(fs.existsSync(path.join(dir, "eversis-plan-review-guard.cjs")));
+  });
+
+  it("writes both launchers; the guard is copied as is with the marker, on every prefix", () => {
+    const out = tmpDir("hooks-both");
+    generateHooks(out, "vendor/agent-collections");
+    const names = fs.readdirSync(path.join(out, ".claude", "hooks")).sort();
+    assert.deepEqual(names, ["eversis-plan-review-guard.cjs", "eversis-validate-spec.cjs"]);
+    const guard = fs.readFileSync(path.join(out, GUARD_REL), "utf8");
+    const source = fs.readFileSync(GUARD_ASSET, "utf8");
+    assert.equal(guard, `${source.replace(/\s+$/, "")}\n\n${HOOK_MARKER}\n`);
+    generateHooks(out);
+    assert.equal(fs.readFileSync(path.join(out, GUARD_REL), "utf8"), guard);
+  });
+
+  it("HOOK_SOURCES marks only the guard with prefix: false", () => {
+    assert.deepEqual(
+      HOOK_SOURCES.map((h) => [h.name, h.prefix === false]),
+      [
+        ["eversis-validate-spec.cjs", false],
+        ["eversis-plan-review-guard.cjs", true],
+      ],
+    );
+  });
+
+  it("buildHookContent: a prefix: false source is accepted; a placeholder source needs exactly one placeholder", () => {
+    const placeholder = '"__EVERSIS_FRAMEWORK_PREFIX__"';
+    assert.equal(buildHookContent("var a = 1;\n", "x", { prefix: false }), `var a = 1;\n\n${HOOK_MARKER}\n`);
+    assert.throws(
+      () => buildHookContent(`var p = ${placeholder};\n`, "x", { prefix: false }),
+      /must not contain the prefix placeholder/,
+    );
+    assert.throws(() => buildHookContent("var a = 1;\n", "x"), /exactly once \(found 0\)/);
+    assert.throws(
+      () => buildHookContent(`var p = ${placeholder}; var q = ${placeholder};\n`, "x"),
+      /exactly once \(found 2\)/,
+    );
+    assert.equal(buildHookContent(`var p = ${placeholder};\n`, "v"), `var p = "v";\n\n${HOOK_MARKER}\n`);
   });
 
   it("rejects an absolute or escaping prefix", () => {
@@ -727,6 +779,169 @@ describe("hooks generator", () => {
       const result = run(HOOKS_GENERATOR, ["--out", tmpDir("hooks-bad"), "--framework-prefix", prefix]);
       assert.equal(result.status, 1, prefix);
     }
+  });
+});
+
+describe("plan review guard", () => {
+  const source = fs.readFileSync(GUARD_ASSET, "utf8");
+
+  /** A throwaway project with one spec folder and an existing report. */
+  function guardProject() {
+    const project = tmpDir("guard-project");
+    writeProjectFile(project, "docs/specs/proj-123-x/proj-123-x.plan-review.md", "# report\n");
+    fs.mkdirSync(path.join(project, "notes"), { recursive: true });
+    return project;
+  }
+
+  function guardInput(toolName, filePath, extra = {}) {
+    return JSON.stringify({ hook_event_name: "PreToolUse", tool_name: toolName, tool_input: { file_path: filePath }, ...extra });
+  }
+
+  function runGuard(guard, { project, input, args = [], cwd = ELSEWHERE }) {
+    const env = { ...process.env };
+    if (project === undefined) delete env.CLAUDE_PROJECT_DIR;
+    else env.CLAUDE_PROJECT_DIR = project;
+    return spawnSync(process.execPath, [guard, ...args], { cwd, encoding: "utf8", input: input || "", env });
+  }
+
+  it("uses no syntax that old Node cannot parse", () => {
+    assert.ok(!source.includes("?."), "no optional chaining");
+    assert.ok(!source.includes("??"), "no nullish coalescing");
+    assert.ok(!source.includes("=>"), "no arrow functions");
+    assert.doesNotMatch(source, /^\s*import[\s{*"']/m, "no static import statement");
+    assert.doesNotMatch(source, /^\s*export\s/m, "no export statement");
+    assert.doesNotMatch(source, /\bimport\s*\(/, "no dynamic import call");
+    assert.doesNotMatch(source, /^\s*(let|const|class)\s/m, "only var declarations");
+    assert.ok(!source.includes("__EVERSIS_FRAMEWORK_PREFIX__"), "no prefix placeholder (prefix: false source)");
+  });
+
+  it("--self-test passes in the generated copy and names the symlink and missing-parent cases", () => {
+    const out = tmpDir("guard-selftest");
+    generateHooks(out);
+    const result = runGuard(path.join(out, GUARD_REL), { project: guardProject(), args: ["--self-test"] });
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(result.stdout, `${GUARD_SELF_TEST_OK}\n`);
+    assert.match(source, /missing parent folder/);
+    assert.match(source, /symlinked parent folder/);
+    assert.match(source, /symlinked project root/);
+  });
+
+  it("allows a new report under docs/specs/ or specifications/, also under a missing parent folder", () => {
+    const project = guardProject();
+    for (const rel of [
+      "docs/specs/proj-123-x/proj-123-y.plan-review.md",
+      "docs/specs/proj-123-new/deep/proj-123-new.plan-review.md",
+      "specifications/proj-123-x/proj-123-x.plan-review.md",
+    ]) {
+      const result = runGuard(GUARD_ASSET, { project, input: guardInput("Write", rel) });
+      assert.equal(result.status, 0, `${rel}: ${result.stderr}`);
+      const abs = runGuard(GUARD_ASSET, { project, input: guardInput("Write", path.join(project, rel)) });
+      assert.equal(abs.status, 0, `${rel} (absolute): ${abs.stderr}`);
+    }
+    assert.ok(!fs.existsSync(path.join(project, "docs", "specs", "proj-123-new")), "the guard writes nothing");
+  });
+
+  it("refuses a plan file, a path outside the spec folders or the project, and a raw .. segment", () => {
+    const project = guardProject();
+    const outside = path.join(tmpDir("guard-outside"), "proj-123-x.plan-review.md");
+    for (const filePath of [
+      "docs/specs/proj-123-x/proj-123-x.plan.md",
+      "notes/proj-123-x.plan-review.md",
+      "proj-123-x.plan-review.md",
+      "docs/specs/.plan-review.md",
+      outside,
+      "../outside/proj-123-x.plan-review.md",
+      "docs/specs/proj-123-x/../proj-123-x/proj-123-y.plan-review.md",
+      "docs\\specs\\proj-123-x\\..\\proj-123-y.plan-review.md",
+    ]) {
+      const result = runGuard(GUARD_ASSET, { project, input: guardInput("Write", filePath) });
+      assert.equal(result.status, 2, filePath);
+      assert.match(result.stderr, /^eversis-plan-review-guard: refused: /);
+      assert.equal(result.stderr.trimEnd().split("\n").length, 1, "one stderr line");
+      assert.ok(!result.stderr.includes("tool_input"), "stderr never echoes the hook input");
+    }
+  });
+
+  it("refuses a Write over an existing report and allows an Edit or MultiEdit of it", () => {
+    const project = guardProject();
+    const rel = "docs/specs/proj-123-x/proj-123-x.plan-review.md";
+    const write = runGuard(GUARD_ASSET, { project, input: guardInput("Write", rel) });
+    assert.equal(write.status, 2);
+    assert.match(write.stderr, /append a new review block with Edit/);
+    for (const tool of ["Edit", "MultiEdit"]) {
+      assert.equal(runGuard(GUARD_ASSET, { project, input: guardInput(tool, rel) }).status, 0, tool);
+    }
+  });
+
+  it("checks NotebookEdit by notebook_path and lets other tools pass", () => {
+    const project = guardProject();
+    const notebook = JSON.stringify({ tool_name: "NotebookEdit", tool_input: { notebook_path: "notes/proj-123.ipynb" } });
+    assert.equal(runGuard(GUARD_ASSET, { project, input: notebook }).status, 2);
+    assert.equal(runGuard(GUARD_ASSET, { project, input: guardInput("Read", "notes/proj-123.md") }).status, 0);
+  });
+
+  it("fails closed on unparsable input, a missing path and a missing project root", () => {
+    const project = guardProject();
+    assert.equal(runGuard(GUARD_ASSET, { project, input: "{not json" }).status, 2);
+    assert.equal(runGuard(GUARD_ASSET, { project, input: "" }).status, 2);
+    assert.equal(runGuard(GUARD_ASSET, { project, input: JSON.stringify({ tool_name: "Write", tool_input: {} }) }).status, 2);
+    const gone = path.join(tmpDir("guard-gone"), "missing-root");
+    const result = runGuard(GUARD_ASSET, {
+      project: gone,
+      input: guardInput("Write", "docs/specs/proj-123-x/proj-123-x.plan-review.md"),
+    });
+    assert.equal(result.status, 2);
+  });
+
+  it("takes the project root from the hook cwd, then the process cwd, when CLAUDE_PROJECT_DIR is unset", () => {
+    const project = guardProject();
+    const rel = "docs/specs/proj-123-x/proj-123-y.plan-review.md";
+    assert.equal(runGuard(GUARD_ASSET, { input: guardInput("Write", rel, { cwd: project }) }).status, 0);
+    assert.equal(runGuard(GUARD_ASSET, { input: guardInput("Write", rel), cwd: project }).status, 0);
+    assert.equal(
+      runGuard(GUARD_ASSET, { input: guardInput("Write", path.join(project, rel)) }).status,
+      2,
+      "with the process cwd ELSEWHERE as the root, the project's report is outside it",
+    );
+  });
+
+  it("follows symlinks: a parent folder linked outside is refused, a project root reached through a link works", { skip: process.platform === "win32" }, () => {
+    const project = guardProject();
+    const outside = tmpDir("guard-link-out");
+    fs.symlinkSync(outside, path.join(project, "docs", "specs", "proj-123-link"), "dir");
+    const linked = runGuard(GUARD_ASSET, {
+      project,
+      input: guardInput("Write", "docs/specs/proj-123-link/proj-123-link.plan-review.md"),
+    });
+    assert.equal(linked.status, 2);
+    fs.writeFileSync(path.join(outside, "elsewhere.md"), "");
+    fs.symlinkSync(path.join(outside, "elsewhere.md"), path.join(project, "docs", "specs", "proj-123-x", "linked.plan-review.md"));
+    assert.equal(
+      runGuard(GUARD_ASSET, { project, input: guardInput("Edit", "docs/specs/proj-123-x/linked.plan-review.md") }).status,
+      2,
+      "a report file that links outside is refused",
+    );
+
+    const rootLink = path.join(tmpDir("guard-root-link"), "project-link");
+    fs.symlinkSync(project, rootLink, "dir");
+    const rel = "docs/specs/proj-123-x/proj-123-y.plan-review.md";
+    for (const filePath of [rel, path.join(rootLink, rel), path.join(project, rel)]) {
+      const result = runGuard(GUARD_ASSET, { project: rootLink, input: guardInput("Write", filePath) });
+      assert.equal(result.status, 0, `${filePath}: ${result.stderr}`);
+    }
+  });
+
+  it("exports the decision helpers", () => {
+    const guard = createRequire(import.meta.url)(GUARD_ASSET);
+    assert.equal(typeof guard.decide, "function");
+    assert.equal(guard.hasDotDotSegment("a/../b"), true);
+    assert.equal(guard.hasDotDotSegment("a\\..\\b"), true);
+    assert.equal(guard.hasDotDotSegment("a/..b/c"), false);
+    assert.equal(guard.isAllowedRelative("docs/specs/proj-123-x/proj-123-x.plan-review.md"), true);
+    assert.equal(guard.isAllowedRelative("specifications/proj-123-x.plan-review.md"), true);
+    assert.equal(guard.isAllowedRelative("docs/specs/proj-123-x/proj-123-x.plan.md"), false);
+    assert.equal(guard.isAllowedRelative("docs/other/proj-123-x.plan-review.md"), false);
+    assert.equal(guard.isAllowedRelative(null), false);
   });
 });
 
@@ -803,9 +1018,10 @@ describe("self-host settings entries", () => {
 
 describe("agents generator", () => {
   const agents = loadAgentMap();
-  const ids = ["eversis-context-engineer", "eversis-architect", "eversis-code-reviewer"];
+  const ids = ["eversis-context-engineer", "eversis-architect", "eversis-plan-reviewer", "eversis-code-reviewer"];
+  const commonIds = ["eversis-context-engineer", "eversis-architect", "eversis-code-reviewer"];
 
-  it("the map lists the three roles and every read path exists", () => {
+  it("the map lists the four roles and every read path exists", () => {
     assert.deepEqual(agents.map((a) => a.id), ids);
     for (const agent of agents) {
       for (const rel of agent.reads) {
@@ -814,7 +1030,7 @@ describe("agents generator", () => {
     }
   });
 
-  it("writes three files, prefixes every read path, and is byte-identical on a second run", () => {
+  it("writes four files, prefixes every read path, and is byte-identical on a second run", () => {
     const out = tmpDir("agents");
     const dir = generateAgents(out, "vendor/agent-collections");
     const names = fs.readdirSync(dir).sort();
@@ -835,9 +1051,9 @@ describe("agents generator", () => {
     }
   });
 
-  it("every body carries the hand-back rule and the template rules", () => {
+  it("every body except the Plan Reviewer carries the common hand-back rule and the template rules", () => {
     const dir = generateAgents(tmpDir("agents-body"));
-    for (const id of ids) {
+    for (const id of commonIds) {
       const text = fs.readFileSync(path.join(dir, `${id}.md`), "utf8");
       assert.match(text, /Hand-back rule: you cannot talk to the person\./);
       assert.match(text, /list the questions in your final message and stop/);
@@ -858,8 +1074,108 @@ describe("agents generator", () => {
     assert.match(text, /PASS \/ BLOCKER \/ SUGGESTION/);
     for (const id of ["eversis-context-engineer", "eversis-architect"]) {
       const other = fs.readFileSync(path.join(dir, `${id}.md`), "utf8").split("\n---\n")[0];
-      assert.doesNotMatch(other, /^(tools|readonly):/m, id);
+      assert.doesNotMatch(other, /^(tools|readonly|hooks):/m, id);
     }
+  });
+
+  it("the code reviewer file is byte-identical to its text before role keying", () => {
+    const reviewer = agents.find((a) => a.id === "eversis-code-reviewer");
+    const expected = [
+      "---",
+      "name: eversis-code-reviewer",
+      `description: ${JSON.stringify(reviewer.description)}`,
+      "tools: Read, Grep, Glob, Bash",
+      "readonly: true",
+      "---",
+      "",
+      "# eversis-code-reviewer",
+      "",
+      reviewer.description,
+      "",
+      "You are an Agent Collections role subagent. The Engineering Manager delegated one stage of the Implement workflow to you. Follow these steps in order:",
+      "",
+      "1. Read these files in full before you write anything:",
+      "   - `.ai/prompts/public/eversis-review.md`",
+      "   - `.ai/skills/eversis-code-reviewing/SKILL.md`",
+      "2. Artifact structure (research or plan files) comes only from the template named above, never from earlier `docs/specs/*` files.",
+      "3. When you create or update a research or plan file, its first Changelog row names the template used.",
+      "4. When you are done, return the file path and a short summary. Do not ask the person for approval; the Engineering Manager owns the gate.",
+      "5. Hand-back rule: you cannot talk to the person. When your prompt or skill says to ask the person for clarification, list the questions in your final message and stop; the Engineering Manager relays them. When it says to write something you have no access for, put the exact text in your final message; the Engineering Manager writes it.",
+      "",
+      "## Review rules",
+      "",
+      "- Report findings as PASS / BLOCKER / SUGGESTION.",
+      "- Never edit product files or any other file; you only read and run checks.",
+      "- The review row for the plan Changelog is a write you have no access for: return its exact text in your final message (hand-back rule, step 5).",
+      "",
+      AGENT_MARKER,
+      "",
+    ].join("\n");
+    const dir = generateAgents(tmpDir("agents-code-reviewer"));
+    assert.equal(fs.readFileSync(path.join(dir, "eversis-code-reviewer.md"), "utf8"), expected);
+    assert.equal(fs.readFileSync(path.join(REPO, ".claude", "agents", "eversis-code-reviewer.md"), "utf8"), expected);
+  });
+
+  it("the Plan Reviewer: write tools and a hooks block in the documented shape that runs the guard", () => {
+    const dir = generateAgents(tmpDir("agents-plan-reviewer"), "vendor/agent-collections");
+    const text = fs.readFileSync(path.join(dir, "eversis-plan-reviewer.md"), "utf8");
+    const frontmatter = text.split("\n---\n")[0].split("\n");
+    const toolsAt = frontmatter.indexOf("tools: Read, Grep, Glob, Bash, Write, Edit");
+    assert.ok(toolsAt > 0, "tools line");
+    assert.deepEqual(frontmatter.slice(toolsAt + 1), [
+      "hooks:",
+      "  PreToolUse:",
+      '    - matcher: "Write|Edit|MultiEdit|NotebookEdit"',
+      "      hooks:",
+      "        - type: command",
+      `          command: 'node "\${CLAUDE_PROJECT_DIR}/.claude/hooks/eversis-plan-review-guard.cjs"'`,
+    ]);
+    assert.doesNotMatch(text, /readonly/);
+    assert.doesNotMatch(text, /## Review rules/);
+    assert.ok(!text.includes("vendor/agent-collections/.claude/hooks"), "the hook path is never framework-prefixed");
+  });
+
+  it("the Plan Reviewer: own intro, hand-back to the role that started it, and its rules", () => {
+    const dir = generateAgents(tmpDir("agents-plan-reviewer-body"));
+    const text = fs.readFileSync(path.join(dir, "eversis-plan-reviewer.md"), "utf8");
+    assert.doesNotMatch(text, /The Engineering Manager delegated one stage/);
+    assert.match(text, /The Architect started you, or the Engineering Manager in the fallback, for one plan review\./);
+    assert.match(text, /Hand-back rule: you cannot talk to the person\./);
+    assert.match(text, /the role that started you relays them/);
+    assert.match(text, /append a new review block at the end with `Edit`/);
+    assert.match(text, /return the report path, the `Reviewed Plan Revision` and the verdict/);
+    assert.match(text, /you may write only files named `\*\.plan-review\.md`/);
+    assert.match(text, /not yet verified by hand/);
+    assert.match(text, /Bash writes are not enforced; in Cursor only this instruction limits your writes/);
+    assert.match(text, /Never edit the plan/);
+    assert.match(text, /Never mention human approval or consent/);
+    assert.match(text, /six categories/);
+  });
+
+  it("the Architect: no tools, the review instruction values, the default and a pointer to the procedure", () => {
+    const dir = generateAgents(tmpDir("agents-architect"), "vendor/agent-collections");
+    const text = fs.readFileSync(path.join(dir, "eversis-architect.md"), "utf8");
+    assert.doesNotMatch(text.split("\n---\n")[0], /^(tools|readonly|hooks):/m);
+    assert.match(text, /^## Plan review$/m);
+    for (const value of ["`review: start`", "`review: none`", "`review: dispositions <report path>`"]) {
+      assert.ok(text.includes(value), value);
+    }
+    assert.match(text, /No instruction: no review when `<key>-<topic>\.plan-review\.md` already holds a review block/);
+    assert.match(text, /"plan review not started: <reason>"/);
+    assert.ok(
+      text.includes('"Plan review (Architect)" of `vendor/agent-collections/.ai/prompts/internal/eversis-plan.md`'),
+      "pointer to the procedure, framework-prefixed",
+    );
+    assert.match(text, /The Engineering Manager delegated one stage/);
+  });
+
+  it("the role-specific text is keyed by role id, not by readonly", () => {
+    const base = { description: "Test role.", reads: [".ai/prompts/internal/eversis-plan.md"] };
+    const readonlyOther = buildAgentContent({ ...base, id: "eversis-other", readonly: true }, "");
+    assert.doesNotMatch(readonlyOther, /## Review rules/);
+    assert.match(readonlyOther, /^readonly: true$/m);
+    const planReviewerReadonly = buildAgentContent({ ...base, id: "eversis-plan-reviewer", readonly: true, write_only: "*.plan-review.md" }, "");
+    assert.doesNotMatch(planReviewerReadonly, /## Review rules/);
   });
 
   it("removes a marker-bearing orphan and keeps a hand-made eversis-x.md", () => {
@@ -871,6 +1187,22 @@ describe("agents generator", () => {
     generateAgents(out);
     assert.ok(!fs.existsSync(path.join(dir, "eversis-retired.md")));
     assert.ok(fs.existsSync(path.join(dir, "eversis-x.md")));
+  });
+
+  it("write_only: the parser reads it as a scalar; a wrong type or an unsupported glob throws", () => {
+    const rowText = (value) =>
+      `version: 1\nagents:\n  - id: eversis-x\n    description: "x"\n    reads:\n      - a.md\n    write_only: ${value}\n`;
+    assert.equal(parseAgentMapYaml(rowText('"*.plan-review.md"')).agents[0].write_only, "*.plan-review.md");
+    const load = (value) => {
+      const file = path.join(tmpDir("agent-map"), "agent-map.yaml");
+      fs.writeFileSync(file, rowText(value));
+      return loadAgentMap(file);
+    };
+    assert.equal(load('"*.plan-review.md"')[0].write_only, "*.plan-review.md");
+    assert.throws(() => load("true"), /write_only must be a file-name glob string/);
+    assert.throws(() => load("3"), /write_only must be a file-name glob string/);
+    assert.throws(() => load('"*.plan.md"'), /unsupported write_only glob: "\*\.plan\.md"/);
+    assert.throws(() => load('"*"'), /unsupported write_only glob/);
   });
 
   it("the map parser rejects unknown keys", () => {

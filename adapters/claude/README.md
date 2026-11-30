@@ -17,7 +17,7 @@ Claude only (rules → `CLAUDE.md`, then commands → `.claude/commands/`):
 node adapters/claude/generate.mjs
 node adapters/claude/generate-commands.mjs
 node adapters/claude/generate-agents.mjs   # role subagents → .claude/agents/
-node adapters/claude/generate-hooks.mjs    # spec artifact hook launcher → .claude/hooks/
+node adapters/claude/generate-hooks.mjs    # hook launchers (spec artifact guard, Plan Reviewer write guard) → .claude/hooks/
 ```
 
 Optional output root (writes under the given directory) and, for vendored
@@ -49,18 +49,44 @@ Re-run after core or map changes. **Do not hand-edit** the generated `CLAUDE.md`
 | Subagent | Stage | Reads first |
 |----------|-------|-------------|
 | `eversis-context-engineer` | Research — writes or updates the research artifact | `eversis-research` prompt, `eversis-task-analysing` skill, `research.example.md` |
-| `eversis-architect` | Plan — writes or refreshes the implementation plan | `eversis-plan` prompt, `eversis-creating-implementation-plans` skill, `plan.example.md` |
+| `eversis-architect` | Plan — writes or refreshes the implementation plan and starts the Plan Reviewer once per plan scope | `eversis-plan` prompt, `eversis-creating-implementation-plans` skill, `plan.example.md` |
+| `eversis-plan-reviewer` | Plan review — reviews the plan once per plan scope and writes the plan review report; started by the Architect, by the Engineering Manager only as a fallback | `eversis-review-plan` prompt, `eversis-creating-implementation-plans` skill, `plan-review.example.md` |
 | `eversis-code-reviewer` | Review — reports PASS / BLOCKER / SUGGESTION without changing files | `eversis-review` prompt, `eversis-code-reviewing` skill |
 
-Each file is a thin pointer: frontmatter `name` + `description` (+ optional `tools` and `readonly` from the map), then a generated body that tells the subagent to read the listed files in full before writing, to take artifact structure only from the template (never from earlier `docs/specs/` files), to name the template in the first Changelog row, and to return the file path and a summary without asking the person for approval. A subagent cannot talk to the person, so the body adds a **hand-back rule**: clarification questions, and any write the role has no access for, go in the final message, and the Engineering Manager relays or writes them. The role prompts under `.ai/prompts/` stay the single source of the workflow.
+Each file is a thin pointer: frontmatter `name` + `description` (+ optional `tools` and `readonly` from the map, and a `hooks` block for a row with `write_only`), then a generated body that tells the subagent to read the listed files in full before writing, to take artifact structure only from the template (never from earlier `docs/specs/` files), to name the template in the first Changelog row, and to return the file path and a summary without asking the person for approval. A subagent cannot talk to the person, so the body adds a **hand-back rule**: clarification questions, and any write the role has no access for, go in the final message, and the Engineering Manager relays or writes them (for the Plan Reviewer: the role that started it, the Architect or the Engineering Manager). Some roles get an extra body section keyed by role id: the Architect gets "Plan review" (the review instruction values `review: start`, `review: none`, `review: dispositions <report path>`, the default when no instruction is given, the fallback line "plan review not started: <reason>", and a pointer to "Plan review (Architect)" in the `eversis-plan` prompt), the Plan Reviewer gets its plan review rules, and the Code Reviewer keeps its "Review rules". The role prompts under `.ai/prompts/` stay the single source of the workflow.
+
+**Plan Reviewer write limit.** The map row has `tools: Read, Grep, Glob, Bash, Write, Edit` and `write_only: "*.plan-review.md"`. For that key the generator adds this frontmatter block, so Claude Code runs the guard launcher `.claude/hooks/eversis-plan-review-guard.cjs` before each file write of the Plan Reviewer (see "Plan Reviewer write guard" below):
+
+```yaml
+hooks:
+  PreToolUse:
+    - matcher: "Write|Edit|MultiEdit|NotebookEdit"
+      hooks:
+        - type: command
+          command: 'node "${CLAUDE_PROJECT_DIR}/.claude/hooks/eversis-plan-review-guard.cjs"'
+```
+
+Claude Code docs say subagent frontmatter supports `hooks`, which run only while that subagent is active and, for a project agent, only after the person accepts workspace trust. What is **not** enforced:
+
+- Bash writes are not enforced: the reviewer has `Bash`, and a shell command such as `printf … > file` does not pass through the guard.
+- A hook that is missing, or that exits with any non-zero code other than 2, does not block the write; only exit 2 blocks it.
+- In Cursor the limit is an instruction in the agent body only: Cursor ignores `tools`, and whether it runs agent-file `hooks` is unverified.
+- Without accepted workspace trust the hook does not run.
+- Windows is unverified.
+
+Status: **write limit not yet verified** by hand in a real Claude Code session (Architect starts the Plan Reviewer, the guard allows the report and refuses other files). Until that hand check passes, treat the limit as documented, not proven.
+
+**Engineering Manager fallback.** The Architect starts the Plan Reviewer as a nested subagent. When it cannot (no subagent tool, no Plan Reviewer agent type, or nesting turned off with `CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH=1`), it returns "plan review not started: <reason>" and the Engineering Manager starts the reviewer itself, then sends the Architect `review: dispositions <report path>`. A new agent file may need a session restart before Claude Code offers it as an agent type.
 
 Read paths are rewritten through `--framework-prefix`, the GENERATED marker sits at the end of each file, and marker-bearing `.claude/agents/eversis-*.md` files the map no longer lists are removed (hand-made files are kept) — the same contract as `.claude/commands/`.
 
-**Cursor reads `.claude/agents/` too.** Cursor ignores Claude Code's `tools` allow-list and understands `readonly` instead, so the code reviewer carries both: `tools: Read, Grep, Glob, Bash` for Claude Code and `readonly: true` for Cursor.
+**Cursor reads `.claude/agents/` too.** Cursor ignores Claude Code's `tools` allow-list and understands `readonly` instead, so the code reviewer carries both: `tools: Read, Grep, Glob, Bash` for Claude Code and `readonly: true` for Cursor. The Plan Reviewer sets no `readonly`, because it must write its report; in Cursor only the body instruction limits it to `*.plan-review.md` (whether Cursor runs the agent-file `hooks` block is unverified).
 
-## Generated hook
+## Generated hooks
 
-`adapters/claude/generate-hooks.mjs` writes `.claude/hooks/eversis-validate-spec.cjs`, a Claude Code hook launcher (a command Claude Code runs before or after a tool call). Claude Code runs it for two events: `PreToolUse` on `Bash`, before each shell command, and `PostToolUse` on `Write`, `Edit`, `MultiEdit` and `Bash`, after file writes and shell commands. It is copied from [`assets/eversis-validate-spec.cjs`](./assets/eversis-validate-spec.cjs) with the framework prefix filled in and the GENERATED marker appended; marker-bearing `.claude/hooks/eversis-*.cjs` files it no longer writes are removed.
+`adapters/claude/generate-hooks.mjs` writes two hook launchers to `.claude/hooks/`: `eversis-validate-spec.cjs` (spec artifact guard, below) and `eversis-plan-review-guard.cjs` (Plan Reviewer write guard, see "Plan Reviewer write guard" at the end of this section).
+
+`.claude/hooks/eversis-validate-spec.cjs` is a Claude Code hook launcher (a command Claude Code runs before or after a tool call). Claude Code runs it for two events: `PreToolUse` on `Bash`, before each shell command, and `PostToolUse` on `Write`, `Edit`, `MultiEdit` and `Bash`, after file writes and shell commands. It is copied from [`assets/eversis-validate-spec.cjs`](./assets/eversis-validate-spec.cjs) with the framework prefix filled in and the GENERATED marker appended; marker-bearing `.claude/hooks/eversis-*.cjs` files it no longer writes are removed.
 
 The settings entries are owned by the installer's settings merge (`scripts/lib/setup-agent-collections/claude-settings-merge.mjs`), not by the generator. It keeps exactly one framework entry under each of `hooks.PostToolUse` and `hooks.PreToolUse` in `.claude/settings.json`, both with the same command:
 
@@ -108,6 +134,14 @@ A shell command that fails is not checked: Claude Code reports it as `PostToolUs
 The launcher is old-syntax CommonJS so that an unsupported Node can still parse it and print the version message instead of a syntax error. `node .claude/hooks/eversis-validate-spec.cjs --self-test` resolves the validator exactly as a hook run does, validates a built-in bad plan held in memory, and prints `eversis-validate-spec self-test: ok` (exit 0) only when gaps are reported; any problem exits 1 with the reason. It reads no project spec file and writes nothing.
 
 **Windows:** Claude Code runs hook commands through Git Bash when it finds one, and otherwise through PowerShell, where `${CLAUDE_PROJECT_DIR}` may not expand. Claude Code on Windows needs Git Bash for the hook — the same tool the installer already needs.
+
+### Plan Reviewer write guard
+
+`.claude/hooks/eversis-plan-review-guard.cjs` is copied from [`assets/eversis-plan-review-guard.cjs`](./assets/eversis-plan-review-guard.cjs) as is (it has no framework prefix placeholder, so `HOOK_SOURCES` registers it with `prefix: false`) with the GENERATED marker appended. It has **no** `.claude/settings.json` entry: only the generated Plan Reviewer agent file names it in its own `hooks` block (see "Plan Reviewer write limit" above), so it runs only while the Plan Reviewer is active and never blocks another role.
+
+It reads the `PreToolUse` JSON on stdin and allows a `Write`, `Edit`, `MultiEdit` or `NotebookEdit` only when the file name ends with `.plan-review.md` and the file lies under `docs/specs/` or `specifications/` inside the project. A raw `..` segment is refused; the project root and the nearest existing folder are taken by their real paths (a symlinked folder that points out of the project or out of the spec folders is refused), and the remaining new segments are checked as plain names. A `Write` over an existing report is refused, because a later review is appended with `Edit`. A refusal, unparsable input or a missing path exits 2 with one line on stderr, which Claude Code shows to the model.
+
+`node .claude/hooks/eversis-plan-review-guard.cjs --self-test` builds a throwaway project under the OS temp folder, checks fixed allow and refuse cases, removes it and prints `eversis-plan-review-guard self-test: ok` (exit 0). `--doctor` runs it next to the spec launcher self-test, because a missing guard or an exit code other than 2 does not block in Claude Code. Bash writes are not enforced, and the write limit is not yet verified by hand (see "Plan Reviewer write limit").
 
 ## The validator
 

@@ -20,9 +20,9 @@ Any Figma involvement or `[REUSE]` UI verification task **disqualifies Quick Flo
    ↳ 📖 Review research doc – verify Figma links, requirements
    ↳ ✅ Approve research
    ↳ 🧱 Engineering Manager delegates to Architect for planning
-   ↳ 🧪 Engineering Manager delegates to Plan Reviewer via @eversis-review-plan for plan review
+   ↳ 🧪 Architect starts the Plan Reviewer (@eversis-review-plan) once and records a disposition for each BLOCKER
    ↳ 📖 Review the plan and review summary – check component breakdown, design references
-   ↳ ✅ Approve plan — plan and review summary together
+   ↳ ✅ Approve plan — plan and review summary together, recorded for the current plan revision
    ↳ 💻 Engineering Manager delegates UI tasks to Software Engineer
    ↳ 🔄 Engineering Manager calls /eversis-review-ui in a loop until PASS or escalation
    ↳ 📖 You can check the UI Verification Summary and the UI in the browser (optional; the run does not wait)

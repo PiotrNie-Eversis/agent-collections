@@ -14,7 +14,7 @@ Canonical detail: [`docs/architecture/isolation-strategy.md`](https://gitlab3.ev
 
 | Axis                     | Meaning                                                                                                                               |
 | ------------------------ | ------------------------------------------------------------------------------------------------------------------------------------- |
-| **Cross-tool packaging** | Each installed tool indexes its own packaging and excludes others (ignore triad: `.cursorignore`, `.claudeignore`, `.opencodeignore`) |
+| **Cross-tool packaging** | Each installed tool indexes its own packaging and excludes others (ignore files: `.cursorignore`, `.claudeignore`, `.opencodeignore`, and `.piignore` for Pi) |
 | **Area / path scoping**  | Profiles narrow to frontend-scope / backend-scope / fullstack via path globs — **independent** of which tool you chose                |
 
 **Invariant:** Do not hard-code “Frontend must use Cursor” or “Backend must use Claude”. Area profiles control **paths**; the installer / user controls **tools**.
@@ -50,7 +50,9 @@ Empirical pilot notes live under `docs/context/<project>/` when present.
 | ----------- | ---------------------------------------------------------- | ----------------------------------------------------- |
 | Cursor      | `.cursor/rules/*.mdc`, `.cursor/commands/*.md`             | `.cursor/skills/` mirror (linked or copied by installer) or MCP → `.ai/skills` |
 | Claude Code | `CLAUDE.md`, `.claude/rules/*.md`, `.claude/commands/*.md` | Native `.claude/skills/` (linked or copied by installer) or MCP |
-| Pi          | `.pi/APPEND_SYSTEM.md`, `.pi/prompts/*.md` (opt-in; no Pi ignore file yet) | Native `.pi/skills/` (always copied by installer) or MCP |
+| Pi          | `.pi/APPEND_SYSTEM.md`, `.pi/prompts/*.md` (opt-in); `.piignore`, enforced by the generated extension `.pi/extensions/eversis-file-exclusions.ts` | Native `.pi/skills/` (always copied by installer) or MCP |
 | OpenCode    | Placeholder config                                         | Deferred                                              |
+
+MCP servers that read files (for example pdf-reader, which the framework suggests for PDFs) are checked against the exclusion list only in Pi. Claude Code and Cursor do not restrict them by path, so there pdf-reader can read any project file, `.env` included.
 
 See also [adapter mapping](https://gitlab3.eversis.com/eversis-ai/agent-collections/-/blob/master/docs/architecture/adapter-mapping.md) and [Migration](./advanced/migration-from-cursor-collections).

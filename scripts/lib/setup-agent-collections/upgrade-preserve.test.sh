@@ -277,6 +277,7 @@ _pi_decide_case() {
   PI_DESELECTED="false"
   PI_STAGE_FAILED="false"
   SELECTION_FROM_RECORD="false"
+  RECORDED_PI_SELECTED="false"
   if [[ "$upgrade" == "true" ]]; then
     load_selection_or_fail >/dev/null
   elif [[ -n "$ARG_AGENTS" ]]; then
@@ -348,6 +349,157 @@ printf '{ not json' > "${TARGET_DIR}/.agent-collections/install-selection.json"
 _pi_decide_case false "cursor"
 _check "invalid record file on a fresh explicit --agents cursor → nothing recorded" "$PI_DESELECTED" "false"
 PI_STAGE_FAILED="false"
+
+# "Recovery:" re-run command on the record path repeats the typed
+# --mcp-servers / --profile (spaces stripped) before --vendor / --link-mode.
+# No integration scenario types those flags on this path, so this case pins
+# the exact line.
+_reset '"cursor"' '"eversis-collections"'
+SELECTION_FROM_RECORD="true"
+SELECTED_AGENTS="cursor"
+ARG_AGENTS="cursor"
+ARG_MCP_SERVERS="a, b"
+ARG_PROFILE="frontend"
+ARG_LINK_MODE_PASSED="true"
+ARG_LINK_MODE="copy"
+_check "Recovery: record path repeats typed --mcp-servers / --profile / --link-mode" \
+  "$(_print_recovery_command)" \
+  "  bash scripts/setup-agent-collections.sh --upgrade --sync --non-interactive --agents=cursor --mcp-servers=a,b --profile=frontend --link-mode=copy"
+SELECTION_FROM_RECORD="false"
+
+# Hand-ported Pi stop (check_pi_hand_port_or_stop) on every run without
+# --agents. Each case starts from _reset, adds a hand port to .pi/ (one
+# legacy-marked file and one framework-shaped skill without a marker), sets
+# what the installer would have set before the stop, takes the snapshot, then
+# runs the stop in a subshell (die exits) and keeps its exit code and output.
+_write_unit_pi_hand_port() {
+  mkdir -p "${TARGET_DIR}/.pi/skills/eversis-fine-handoff"
+  printf '%s\n# hand-ported\n' "$LEGACY_PI_LINE" > "${TARGET_DIR}/.pi/APPEND_SYSTEM.md"
+  printf '# hand-ported skill\n' > "${TARGET_DIR}/.pi/skills/eversis-fine-handoff/SKILL.md"
+}
+
+# _pi_stop_case <load record true|false>: flags are set by the caller.
+_pi_stop_case() {
+  local load="$1"
+  SELECTION_FROM_RECORD="false"
+  RECORDED_PI_DESELECTED="false"
+  RECORDED_PI_SELECTED="false"
+  SELECTED_AGENTS=""
+  if [[ "$load" == "true" ]]; then
+    load_selection_or_fail >/dev/null
+  fi
+  snapshot_pi_deselect_inputs
+  STOP_CODE=0
+  STOP_OUT="$(check_pi_hand_port_or_stop 2>&1)" || STOP_CODE=$?
+}
+
+# _stop_has_line <exact line>: 0 when STOP_OUT holds the line.
+_stop_has_line() {
+  printf '%s\n' "$STOP_OUT" | grep -qxF "$1"
+}
+
+_yes_no() { if "$@"; then echo yes; else echo no; fi; }
+
+_reset '"cursor"' '"eversis-collections"'
+rm -f "${TARGET_DIR}/.agent-collections/install-selection.json"
+_write_unit_pi_hand_port
+_pi_stop_case false
+_check "stop without a record: exit 1" "$STOP_CODE" "1"
+_check "stop without a record: run wording" "$(_yes_no grep -qF 'A run without --agents' <<< "$STOP_OUT")" "yes"
+_check "stop without a record: no upgrade wording" "$(_yes_no grep -qF 'An upgrade without --agents' <<< "$STOP_OUT")" "no"
+_check "stop without a record: migrate command" \
+  "$(_yes_no _stop_has_line '      bash scripts/setup-agent-collections.sh --sync --non-interactive --agents cursor,pi')" "yes"
+_check "stop without a record: keep-out command" \
+  "$(_yes_no _stop_has_line '      bash scripts/setup-agent-collections.sh --sync --non-interactive --agents cursor')" "yes"
+
+_reset '"cursor"' '"eversis-collections"'
+rm -f "${TARGET_DIR}/.agent-collections/install-selection.json"
+_write_unit_pi_hand_port
+ARG_MCP_SERVERS="eversis-collections"
+ARG_PROFILE="frontend"
+ARG_LINK_MODE_PASSED="true"
+ARG_LINK_MODE="copy"
+_pi_stop_case false
+_check "stop without a record repeats typed flags (migrate)" \
+  "$(_yes_no _stop_has_line '      bash scripts/setup-agent-collections.sh --sync --non-interactive --agents cursor,pi --mcp-servers=eversis-collections --profile=frontend --link-mode=copy')" "yes"
+_check "stop without a record repeats typed flags (keep out)" \
+  "$(_yes_no _stop_has_line '      bash scripts/setup-agent-collections.sh --sync --non-interactive --agents cursor --mcp-servers=eversis-collections --profile=frontend --link-mode=copy')" "yes"
+
+_reset '"cursor","claude"' '"eversis-collections"'
+_write_unit_pi_hand_port
+_pi_stop_case false
+_check "valid record not loaded: exit 1" "$STOP_CODE" "1"
+_check "valid record not loaded: agents from the record (migrate)" \
+  "$(_yes_no _stop_has_line '      bash scripts/setup-agent-collections.sh --sync --non-interactive --agents cursor,claude,pi')" "yes"
+_check "valid record not loaded: agents from the record (keep out)" \
+  "$(_yes_no _stop_has_line '      bash scripts/setup-agent-collections.sh --sync --non-interactive --agents cursor,claude')" "yes"
+
+_reset '"cursor"' '"eversis-collections"'
+_record_pi_deselect
+_write_unit_pi_hand_port
+_pi_stop_case false
+_check "recorded Pi deselect, record not loaded → no stop" "${STOP_CODE}:${STOP_OUT}" "0:"
+
+_reset '"cursor"' '"eversis-collections"'
+rm -f "${TARGET_DIR}/.agent-collections/install-selection.json"
+_write_unit_pi_hand_port
+ARG_AGENTS="cursor"
+_pi_stop_case false
+_check "explicit --agents → no stop" "${STOP_CODE}:${STOP_OUT}" "0:"
+ARG_AGENTS=""
+
+_reset '"cursor"' '"eversis-collections"'
+_write_unit_pi_hand_port
+ARG_UPGRADE="true"
+_pi_stop_case true
+_check "record loaded: exit 1" "$STOP_CODE" "1"
+_check "record loaded: upgrade wording unchanged" "$(_yes_no grep -qF 'An upgrade without --agents' <<< "$STOP_OUT")" "yes"
+_check "record loaded: upgrade migrate command unchanged" \
+  "$(_yes_no _stop_has_line '      bash scripts/setup-agent-collections.sh --upgrade --sync --agents cursor,pi')" "yes"
+_check "record loaded: upgrade keep-out command unchanged" \
+  "$(_yes_no _stop_has_line '      bash scripts/setup-agent-collections.sh --upgrade --sync --agents cursor')" "yes"
+ARG_UPGRADE="false"
+
+_reset '"cursor","pi"' '"eversis-collections"'
+_write_unit_pi_hand_port
+_pi_stop_case false
+_check "record not loaded lists pi → RECORDED_PI_SELECTED" "$RECORDED_PI_SELECTED" "true"
+_check "record not loaded lists pi → no stop" "${STOP_CODE}:${STOP_OUT}" "0:"
+
+_reset '"cursor"' '"eversis-collections"'
+printf '{ not json' > "${TARGET_DIR}/.agent-collections/install-selection.json"
+_write_unit_pi_hand_port
+_pi_stop_case false
+_check "invalid record: exit 1" "$STOP_CODE" "1"
+_check "invalid record: note line" \
+  "$(_yes_no _stop_has_line '  .agent-collections/install-selection.json is not a valid record; both commands below write a new one.')" "yes"
+_check "invalid record: migrate command without --sync" \
+  "$(_yes_no _stop_has_line '      bash scripts/setup-agent-collections.sh --non-interactive --agents cursor,pi')" "yes"
+_check "invalid record: keep-out command without --sync" \
+  "$(_yes_no _stop_has_line '      bash scripts/setup-agent-collections.sh --non-interactive --agents cursor')" "yes"
+
+ARG_MCP_SERVERS="a, b"
+ARG_PROFILE=""
+_check "typed --mcp-servers only, spaces stripped" "$(_typed_mcp_profile_flags)" " --mcp-servers=a,b"
+ARG_MCP_SERVERS=""
+
+# A parseable record without the required fields says nothing: the pi it
+# lists does not skip the stop.
+_reset '"cursor"' '"eversis-collections"'
+printf '{"agents":["pi"]}\n' > "${TARGET_DIR}/.agent-collections/install-selection.json"
+_write_unit_pi_hand_port
+_pi_stop_case false
+_check "record missing required fields: exit 1" "$STOP_CODE" "1"
+_check "record missing required fields: invalid-record note" \
+  "$(_yes_no grep -qF 'is not a valid record' <<< "$STOP_OUT")" "yes"
+
+_reset '"cursor","foo"' '"eversis-collections"'
+_write_unit_pi_hand_port
+_pi_stop_case false
+_check "unknown agent id dropped (migrate)" \
+  "$(_yes_no _stop_has_line '      bash scripts/setup-agent-collections.sh --sync --non-interactive --agents cursor,pi')" "yes"
+_check "unknown agent id dropped (keep out)" \
+  "$(_yes_no _stop_has_line '      bash scripts/setup-agent-collections.sh --sync --non-interactive --agents cursor')" "yes"
 
 # Generator safety net (Gap 6): adapters/claude/generate.mjs backs up a
 # marker-less root CLAUDE.md before regenerating it. Runs with cwd = repo root

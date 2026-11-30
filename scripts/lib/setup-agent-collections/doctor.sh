@@ -6,7 +6,11 @@
 # anything that resolves, clones, fetches, links, syncs or writes. Everything
 # here only reads: no mkdir, no temp files, no git commands that change state,
 # and Node is started only for read-only JSON parsing and the hook launcher's
-# --self-test (which reads no project file and writes nothing).
+# --self-test (which reads no project file and writes nothing). The one
+# exception is the Plan Reviewer write guard's --self-test
+# (.claude/hooks/eversis-plan-review-guard.cjs): it builds its cases in its own
+# folder under the OS temp dir and removes it; it reads and writes nothing in
+# the target project.
 #
 # Each check prints exactly one line, and every check runs even when an earlier
 # one failed, so one run shows every problem. A Node that cannot run the
@@ -18,6 +22,10 @@
 # location relative to the target.
 DOCTOR_HOOK_LAUNCHER_REL=".claude/hooks/eversis-validate-spec.cjs"
 DOCTOR_SELF_TEST_OK="eversis-validate-spec self-test: ok"
+# Plan Reviewer write guard (named by the generated Plan Reviewer subagent's
+# frontmatter hooks block, not by .claude/settings.json).
+DOCTOR_GUARD_LAUNCHER_REL=".claude/hooks/eversis-plan-review-guard.cjs"
+DOCTOR_GUARD_SELF_TEST_OK="eversis-plan-review-guard self-test: ok"
 
 DOCTOR_FAILED=0
 DOCTOR_CHECKS=0
@@ -249,6 +257,7 @@ run_doctor() {
     _doctor_line skip "Claude hook entry" "claude not selected"
     _doctor_line skip "Claude hook launcher" "claude not selected"
     _doctor_line skip "Claude hook self-test" "claude not selected"
+    _doctor_line skip "Claude plan review guard self-test" "claude not selected"
   else
     local settings="${target}/.claude/settings.json"
     local launcher="${target}/${DOCTOR_HOOK_LAUNCHER_REL}"
@@ -330,6 +339,25 @@ run_doctor() {
         local reason
         reason="$(printf '%s\n' "$st_out" | grep -v '^[[:space:]]*$' | head -n 1)"
         _doctor_line fail "Claude hook self-test" "exit ${st_rc}, no '${DOCTOR_SELF_TEST_OK}' line${reason:+: ${reason}}; ${hook_fix}"
+      fi
+    fi
+
+    # Plan Reviewer write guard: a missing guard or an exit code other than 2
+    # does not block a write in Claude Code, so its --self-test runs here.
+    local guard="${target}/${DOCTOR_GUARD_LAUNCHER_REL}"
+    if [[ "$node_ok" != "true" ]]; then
+      _doctor_line skip "Claude plan review guard self-test" "skipped: Node ${node_version} cannot run the guard"
+    elif [[ ! -f "$guard" ]] || [[ ! -r "$guard" ]]; then
+      _doctor_line fail "Claude plan review guard self-test" "${DOCTOR_GUARD_LAUNCHER_REL} is missing; ${hook_fix}"
+    else
+      local gt_out gt_rc=0
+      gt_out="$(CLAUDE_PROJECT_DIR="$target" node "$guard" --self-test 2>&1)" || gt_rc=$?
+      if [[ "$gt_rc" -eq 0 ]] && printf '%s\n' "$gt_out" | grep -qxF "$DOCTOR_GUARD_SELF_TEST_OK"; then
+        _doctor_line ok "Claude plan review guard self-test" "$DOCTOR_GUARD_SELF_TEST_OK"
+      else
+        local guard_reason
+        guard_reason="$(printf '%s\n' "$gt_out" | grep -v '^[[:space:]]*$' | head -n 1)"
+        _doctor_line fail "Claude plan review guard self-test" "exit ${gt_rc}, no '${DOCTOR_GUARD_SELF_TEST_OK}' line${guard_reason:+: ${guard_reason}}; ${hook_fix}"
       fi
     fi
   fi

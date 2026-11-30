@@ -18,6 +18,16 @@
  * appended. Marker-bearing .claude/hooks/eversis-*.cjs files that this
  * generator no longer writes are removed; hand-made files are kept.
  *
+ * It also writes .claude/hooks/eversis-plan-review-guard.cjs, the Plan
+ * Reviewer write guard (see adapters/claude/assets/eversis-plan-review-guard.cjs
+ * for its behaviour). That launcher has no framework prefix placeholder, so
+ * its HOOK_SOURCES row sets `prefix: false`: it is copied as is with only the
+ * GENERATED marker appended, while a placeholder source (the spec launcher)
+ * keeps the exact-once placeholder check. The guard has no settings entry:
+ * the generated Plan Reviewer subagent (.claude/agents/eversis-plan-reviewer.md,
+ * written by adapters/claude/generate-agents.mjs) names it in its own
+ * frontmatter `hooks` block, so it runs only while that subagent is active.
+ *
  * The two settings entries that run the launcher are owned by the installer's
  * settings merge (scripts/lib/setup-agent-collections/claude-settings-merge.mjs),
  * not by this generator. Zero npm dependencies.
@@ -40,11 +50,21 @@ const PREFIX_PLACEHOLDER = '"__EVERSIS_FRAMEWORK_PREFIX__"';
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ADAPTER_DIR = __dirname;
 
-/** Launcher sources under assets/, keyed by the generated file name. */
-const HOOK_SOURCES = [
+/**
+ * Launcher sources under assets/, keyed by the generated file name.
+ * `prefix: false` marks a source without the framework prefix placeholder
+ * (copied as is); a source without the flag must hold the placeholder
+ * exactly once.
+ */
+export const HOOK_SOURCES = [
   {
     name: "eversis-validate-spec.cjs",
     source: path.join(ADAPTER_DIR, "assets", "eversis-validate-spec.cjs"),
+  },
+  {
+    name: "eversis-plan-review-guard.cjs",
+    source: path.join(ADAPTER_DIR, "assets", "eversis-plan-review-guard.cjs"),
+    prefix: false,
   },
 ];
 
@@ -127,12 +147,23 @@ function parseArgs(argv) {
 
 /**
  * Generated launcher text: placeholder replaced, marker appended.
+ * With `{ prefix: false }` the source must not hold the placeholder; it is
+ * copied as is and only the marker is appended.
  * @param {string} sourceText
  * @param {string} frameworkPrefix
+ * @param {{ prefix?: boolean }} [options]
  * @returns {string}
  */
-export function buildHookContent(sourceText, frameworkPrefix) {
+export function buildHookContent(sourceText, frameworkPrefix, options = {}) {
   const parts = sourceText.split(PREFIX_PLACEHOLDER);
+  if (options.prefix === false) {
+    if (parts.length !== 1) {
+      throw new Error(
+        `a prefix: false launcher source must not contain the prefix placeholder (found ${parts.length - 1})`,
+      );
+    }
+    return `${sourceText.replace(/\s+$/, "")}\n\n${GENERATED_MARKER}\n`;
+  }
   if (parts.length !== 2) {
     throw new Error(
       `launcher source must contain the prefix placeholder exactly once (found ${parts.length - 1})`,
@@ -149,7 +180,7 @@ function writeHook(targetRoot, hook, frameworkPrefix) {
   const sourceText = fs.readFileSync(hook.source, "utf8").replace(/^﻿/, "");
   let content;
   try {
-    content = buildHookContent(sourceText, frameworkPrefix);
+    content = buildHookContent(sourceText, frameworkPrefix, { prefix: hook.prefix });
   } catch (err) {
     fail(`${hook.name}: ${err.message}`);
   }

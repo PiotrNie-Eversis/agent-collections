@@ -13,6 +13,11 @@
  *   parent-only baseline run (the child adds no user-global writes);
  * - when the stub refuses the child, the parent gets the failure text with the
  *   fresh-session steps and without the independent label.
+ * Plan mode: a second marker makes the stub call the tool with `mode: "plan"`
+ * and the spec folder; the child gets the plan review instruction, and the
+ * parent gets the independent label, the child's report text and the usage
+ * line, or, when the stub refuses the child, the plan failure text with the
+ * `/eversis-review-plan` steps and the planning same-session label.
  *
  * The stub refuses the child with HTTP 400, not 500: Pi 1.5.0 retries 5xx
  * answers (pi-ai RETRYABLE_PROVIDER_ERROR_PATTERN; settings retry default 3
@@ -53,6 +58,14 @@ const MODEL = "stub-model";
 const TOOL_NAME = "eversis_independent_review";
 const MARKER = "AC136-PARENT-MARKER-5d1e";
 const PARENT_MESSAGE = `${MARKER} please run the independent review for PROJ-1`;
+/** A second parent marker: the stub answers it with a plan-mode tool call. */
+const PLAN_MARKER = "PLAN-PARENT-MARKER-7a3f";
+const PLAN_PARENT_MESSAGE = `${PLAN_MARKER} please run the independent plan review for PROJ-1`;
+const PLAN_SPEC_FOLDER = "docs/specs/proj-1-topic";
+/** Text only a plan-mode child prompt carries (the tool's fixed plan instruction). */
+const PLAN_CHILD_PROBE = "Plan review instruction:";
+const PLAN_CHILD_ANSWER = "# Plan Review: PROJ-1\n\nReviewed Plan Revision: 1\n\nStub plan review: no blockers.";
+const PLAN_SAME_SESSION_LABEL = "Review context: same session as planning (not independent)";
 /** Text only the child's prompt carries (the tool's fixed review instruction). */
 const CHILD_PROBE = `separate Pi session started by the ${TOOL_NAME} tool`;
 const CHILD_ANSWER = "PASS\n\nStub review: no findings.";
@@ -138,8 +151,10 @@ async function startStub() {
       const userTexts = messages.filter((m) => m.role === "user").map(textOf);
       const last = messages.at(-1);
       const isChild = userTexts.some((t) => t.includes(CHILD_PROBE));
+      const isPlanChild = isChild && userTexts.some((t) => t.includes(PLAN_CHILD_PROBE));
       stub.requests.push({
         role: isChild ? "child" : "parent",
+        plan: isPlanChild,
         all: messages.map((m) => `${m.role}: ${textOf(m)}`).join("\n"),
         system: textOf(system),
         tools: (body.tools ?? []).map((t) => t.function?.name ?? t.name),
@@ -155,12 +170,18 @@ async function startStub() {
       res.writeHead(200, { "content-type": "text/event-stream" });
       const send = (choice) =>
         res.write(`data: ${JSON.stringify({ id: "1", object: "chat.completion.chunk", choices: [choice] })}\n\n`);
-      if (!isChild && last?.role === "user" && textOf(last).includes(MARKER)) {
+      if (!isChild && last?.role === "user" && textOf(last).includes(PLAN_MARKER)) {
+        const args = { key: "PROJ-1", specFolder: PLAN_SPEC_FOLDER, mode: "plan" };
+        const fn = { name: TOOL_NAME, arguments: JSON.stringify(args) };
+        send({ index: 0, delta: { role: "assistant", tool_calls: [{ index: 0, id: "call-1", type: "function", function: fn }] }, finish_reason: null });
+        send({ index: 0, delta: {}, finish_reason: "tool_calls" });
+      } else if (!isChild && last?.role === "user" && textOf(last).includes(MARKER)) {
         const fn = { name: TOOL_NAME, arguments: JSON.stringify({ key: "PROJ-1" }) };
         send({ index: 0, delta: { role: "assistant", tool_calls: [{ index: 0, id: "call-1", type: "function", function: fn }] }, finish_reason: null });
         send({ index: 0, delta: {}, finish_reason: "tool_calls" });
       } else {
-        send({ index: 0, delta: { role: "assistant", content: isChild ? CHILD_ANSWER : "ok" }, finish_reason: null });
+        const content = isPlanChild ? PLAN_CHILD_ANSWER : isChild ? CHILD_ANSWER : "ok";
+        send({ index: 0, delta: { role: "assistant", content }, finish_reason: null });
         send({ index: 0, delta: {}, finish_reason: "stop" });
       }
       res.write(`data: ${JSON.stringify({ id: "1", object: "chat.completion.chunk", choices: [], usage: STUB_USAGE })}\n\n`);
@@ -300,6 +321,8 @@ describe("independent review on real Pi (stub model)", describeOptions, () => {
       if (!dir.startsWith("eversis-")) continue;
       fs.cpSync(path.join(SKILLS_SOURCE, dir), path.join(template, ".pi", "skills", dir), { recursive: true, dereference: true });
     }
+    // Plan mode needs an existing spec folder under docs/specs/.
+    fs.mkdirSync(path.join(template, PLAN_SPEC_FOLDER), { recursive: true });
     stub = await startStub();
   });
 
@@ -380,6 +403,41 @@ describe("independent review on real Pi (stub model)", describeOptions, () => {
       assert.ok(result.includes("Start a new Pi session in the project root."));
       assert.ok(result.includes("`/eversis-review PROJ-1`"));
       assert.ok(result.includes("Review context: same session as implementation (not independent)"));
+    } finally {
+      stub.refuseChild = false;
+    }
+  });
+
+  test("plan mode: child gets the plan instruction; parent gets the label, report text and usage; a refused child gives the plan failure text", { timeout: TEST_TIMEOUT_MS }, async (t) => {
+    stub.refuseChild = false;
+    const review = await run(PLAN_PARENT_MESSAGE);
+    const children = review.requests.filter((r) => r.role === "child");
+    assert.equal(children.length, 1, "exactly one child request");
+    const [child] = children;
+    assert.ok(child.plan, "the child carries the plan review instruction");
+    assert.ok(child.all.includes(`PROJ-1 ${PLAN_SPEC_FOLDER}`), "the child gets the key and the spec folder");
+    assert.ok(!child.all.includes(PLAN_MARKER), "the child never sees the parent's message");
+    assert.ok(!child.tools.includes("edit") && !child.tools.includes("write"), "no edit / write tools");
+    assert.ok(!child.tools.includes(TOOL_NAME), "no review tool in the child (no recursion)");
+
+    const result = toolResultRequest(review.requests).lastText;
+    t.diagnostic(`plan tool result: ${result.replace(/\n/g, " | ")}`);
+    assert.ok(result.startsWith(INDEPENDENT_LABEL), "result starts with the independent label");
+    assert.ok(result.includes(PLAN_CHILD_ANSWER), "the child's report text comes back unchanged");
+    assert.ok(USAGE_RE.test(result), "usage line");
+
+    stub.refuseChild = true;
+    try {
+      const refused = await run(PLAN_PARENT_MESSAGE);
+      assert.ok(refused.requests.some((r) => r.role === "child" && r.plan), "the plan child was started and refused");
+      const failure = toolResultRequest(refused.requests).lastText;
+      t.diagnostic(`plan failure: ${failure.replace(/\n/g, " | ")}`);
+      assert.ok(!failure.includes(INDEPENDENT_LABEL), "no independent label on failure");
+      assert.match(failure, /Independent plan review did not run: /);
+      assert.ok(failure.includes("stub refuses the review session"), "names the reason");
+      assert.ok(failure.includes("Start a new Pi session in the project root."));
+      assert.ok(failure.includes(`\`/eversis-review-plan PROJ-1 ${PLAN_SPEC_FOLDER}\``));
+      assert.ok(failure.includes(PLAN_SAME_SESSION_LABEL));
     } finally {
       stub.refuseChild = false;
     }

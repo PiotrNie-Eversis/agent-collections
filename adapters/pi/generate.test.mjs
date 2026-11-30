@@ -166,6 +166,15 @@ test("emits one prompt per non-denied SSOT prompt, role skills, APPEND_SYSTEM, e
     `// ${MARKER} — do not edit; re-run the generator\n${reviewAsset.replace(/\r\n/g, "\n")}`,
     "review extension: marker line, then the asset unchanged",
   );
+  const exclusions = fs.readFileSync(path.join(fresh, ".pi", "extensions", "eversis-file-exclusions.ts"), "utf8");
+  const exclusionsAsset = fs.readFileSync(path.join(__dirname, "assets", "eversis-file-exclusions.ts"), "utf8");
+  assert.ok(exclusions.startsWith(`// ${MARKER}`), "file-exclusions extension starts with the marker");
+  assert.equal(
+    exclusions,
+    `// ${MARKER} — do not edit; re-run the generator\n${exclusionsAsset.replace(/\r\n/g, "\n")}`,
+    "file-exclusions extension: marker line, then the asset unchanged",
+  );
+  assert.match(freshRun.stdout, /review and file-exclusions extensions/);
   assert.match(freshRun.stdout, new RegExp(`${promptIds.length} prompt\\(s\\), 6 role skill\\(s\\)`));
 });
 
@@ -205,6 +214,19 @@ test("review-context note: only in role skills the rule map flags, before the ru
     assert.ok(pointer !== -1 && note > pointer, `${dir}: note follows the SSOT pointer`);
     const noteBlock = text.slice(note).split("\n\n")[0];
     assert.ok(noteBlock.includes("Review context: same session as implementation (not independent)"));
+    assert.ok(noteBlock.includes("Review context: same session as planning (not independent)"), `${dir}: plan review label`);
+    const planBullet = noteBlock.split("\n").find((line) => line.startsWith("> - At the plan review step"));
+    assert.ok(planBullet, `${dir}: plan review bullet`);
+    assert.ok(planBullet.includes("`mode: \"plan\"`"), `${dir}: plan bullet calls the tool in plan mode`);
+    assert.ok(planBullet.includes("once per plan scope"), `${dir}: one plan review per plan scope`);
+    assert.ok(planBullet.includes("the spec folder (always pass it)"), `${dir}: plan bullet always passes the spec folder`);
+    assert.ok(planBullet.includes("`<key>-<topic>.plan-review.md`"), `${dir}: main session saves the report`);
+    assert.ok(planBullet.includes("`Dispositions`"), `${dir}: main session appends Dispositions`);
+    assert.ok(planBullet.includes("run `/eversis-review-plan <key> <spec folder>`"), `${dir}: plan fresh-session steps`);
+    assert.ok(planBullet.includes("Review context: same session as planning (not independent)"), `${dir}: plan fallback label`);
+    assert.ok(!planBullet.includes("again after every blocker fix"), `${dir}: no re-review after every blocker fix for plan review`);
+    assert.ok(!noteBlock.includes("does not use this tool yet"), `${dir}: interim same-session bullet replaced`);
+    assert.ok(!noteBlock.includes("limit on review rounds"), `${dir}: the round limit names code review only`);
     assert.ok(noteBlock.includes("Review context: fresh session (independent)"));
     assert.ok(noteBlock.includes("Review context: separate Pi session (independent)"), `${dir}: separate-session label`);
     assert.ok(noteBlock.includes("`eversis_independent_review`"), `${dir}: names the review tool`);
@@ -221,6 +243,7 @@ test("review-context note: only in role skills the rule map flags, before the ru
     path.join(fresh, ".pi", "extensions", "eversis-context-budget.ts"),
     path.join(fresh, ".pi", "extensions", "eversis-process-rules.ts"),
     path.join(fresh, ".pi", "extensions", "eversis-review.ts"),
+    path.join(fresh, ".pi", "extensions", "eversis-file-exclusions.ts"),
     ...fs.readdirSync(path.join(fresh, ".pi", "prompts")).map((n) => path.join(fresh, ".pi", "prompts", n)),
   ];
   for (const file of others) {
@@ -469,6 +492,8 @@ test("--check: exit 0 on a fresh tree; exit 1 naming drifted, missing and orphan
   fs.appendFileSync(driftedExtension, "\n// local edit\n");
   const driftedReview = path.join(out, ".pi", "extensions", "eversis-review.ts");
   fs.appendFileSync(driftedReview, "\n// local edit\n");
+  const driftedExclusions = path.join(out, ".pi", "extensions", "eversis-file-exclusions.ts");
+  fs.appendFileSync(driftedExclusions, "\n// local edit\n");
   const missing = path.join(out, ".pi", "skills", "eversis-rule-code-reviewer", "SKILL.md");
   fs.rmSync(missing);
   const orphanPrompt = path.join(out, ".pi", "prompts", "eversis-retired.md");
@@ -482,6 +507,7 @@ test("--check: exit 0 on a fresh tree; exit 1 naming drifted, missing and orphan
   assert.ok(bad.stderr.includes(`drift: ${drifted}`), bad.stderr);
   assert.ok(bad.stderr.includes(`drift: ${driftedExtension}`), bad.stderr);
   assert.ok(bad.stderr.includes(`drift: ${driftedReview}`), bad.stderr);
+  assert.ok(bad.stderr.includes(`drift: ${driftedExclusions}`), bad.stderr);
   assert.ok(bad.stderr.includes(`missing: ${missing}`), bad.stderr);
   assert.ok(bad.stderr.includes(`orphan: ${orphanPrompt}`), bad.stderr);
   assert.ok(bad.stderr.includes(`orphan: ${path.join(orphanSkillDir, "SKILL.md")}`), bad.stderr);
@@ -502,6 +528,37 @@ test("--check: a missing review extension is reported", () => {
   assert.equal(bad.status, 1);
   assert.ok(bad.stderr.includes(`missing: ${review}`), bad.stderr);
   generate(out);
+  assert.equal(check(out).status, 0);
+});
+
+test("--check: a missing file-exclusions extension is reported", () => {
+  const out = mkTmp();
+  generate(out);
+  const exclusions = path.join(out, ".pi", "extensions", "eversis-file-exclusions.ts");
+  fs.rmSync(exclusions);
+  const bad = check(out);
+  assert.equal(bad.status, 1);
+  assert.ok(bad.stderr.includes(`missing: ${exclusions}`), bad.stderr);
+  generate(out);
+  assert.equal(check(out).status, 0);
+});
+
+test("a hand-made file-exclusions extension is backed up byte-identical before being regenerated", () => {
+  const out = mkTmp();
+  const target = path.join(out, ".pi", "extensions", "eversis-file-exclusions.ts");
+  const hand = Buffer.from("// my own exclusions\nexport default () => {};\n", "utf8");
+  fs.mkdirSync(path.dirname(target), { recursive: true });
+  fs.writeFileSync(target, hand);
+  const run = generate(out);
+  const bak = `${target}.pre-agent-collections.bak`;
+  assert.ok(fs.readFileSync(bak).equals(hand), "backup is byte-identical");
+  assert.ok(
+    run.stderr.includes(
+      "warning: backed up hand-made .pi/extensions/eversis-file-exclusions.ts to .pi/extensions/eversis-file-exclusions.ts.pre-agent-collections.bak",
+    ),
+    run.stderr,
+  );
+  assert.ok(fs.readFileSync(target, "utf8").startsWith(`// ${MARKER}`), "generated extension written");
   assert.equal(check(out).status, 0);
 });
 

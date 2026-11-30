@@ -16,7 +16,7 @@ For features that need end-to-end test coverage, use the E2E testing workflow. T
    ↳ 💡 Check that the research names the critical paths that need E2E coverage
    ↳ ✅ Approve research
    ↳ 🧱 Engineering Manager delegates to Architect for planning
-   ↳ 🧪 Engineering Manager delegates to Plan Reviewer for plan review
+   ↳ 🧪 Architect starts the Plan Reviewer once and records a disposition for each BLOCKER
    ↳ 📖 Review plan and review summary – confirm test scenarios and acceptance criteria
    ↳ 💡 Check that E2E testing is included in the plan
    ↳ ✅ Approve plan

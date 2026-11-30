@@ -30,7 +30,11 @@ Create the architecture following established patterns and principles.
 
 ### Step 5: Author the Plan
 
-Load **`eversis-creating-implementation-plans`** to produce the `.plan.md` artifact using `plan.example.md`. The Plan Reviewer validates the plan via `@eversis-review-plan` before implementation.
+Load **`eversis-creating-implementation-plans`** to produce the `.plan.md` artifact using `plan.example.md`. The Plan Reviewer validates the plan via `@eversis-review-plan` before implementation. The Architect starts it once per plan scope, after Technical Context is filled and the plan passes the structure check, then appends a disposition for each BLOCKER and returns the gate content; the Engineering Manager starts the reviewer only as a fallback. The procedure is the section "Plan review (Architect)" of the [Plan](../prompts/internal/plan) prompt.
+
+## Boundaries
+
+The Architect role is design-only. It may run the structure validator `scripts/validate-spec-artifacts.mjs` on the plan file, start the Plan Reviewer subagent once per plan scope, and append the `Dispositions` section to `*.plan-review.md` (or save a report the reviewer returned as text, verbatim). It never edits the reviewer's text or verdict, never edits application source code, and never runs build, test, lint, typecheck or deployment commands.
 
 ## Enforced Patterns
 

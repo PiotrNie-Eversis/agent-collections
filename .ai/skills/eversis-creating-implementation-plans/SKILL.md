@@ -24,6 +24,17 @@ Plans must not be dispatched to an implementor while any executable slot still c
 <no-real-code>
 The plan must not contain real implementation code or full implementation bodies/function logic. Pseudo-code is allowed only to explain genuinely complicated algorithms or ideas, and task-boundary seam artifacts such as type definitions, function signatures, DTOs, interfaces, and API shapes are allowed when they clarify the contract without supplying implementation bodies. Diagrams, explanations, and the Technical Context chapter content are allowed and encouraged.
 </no-real-code>
+<plan-revision>
+Every plan carries a `Plan Revision` row in `Task Details`. A new plan starts at 1. Review and approval are bound to one revision.
+
+- **Who raises it.** The Architect raises the number by one for every material change and writes the reason in a Changelog row. This also applies when the person edited the plan file and when the Architect fixes a BLOCKER from a plan review in a material way. The Engineering Manager records the approval and never raises the number.
+- **Material change:** goal, scope, phases, task content, `**Files:**`, Definition of Done, verification, security. When in doubt, the change is material.
+- **Not material:** typography, formatting, checkboxes, Changelog rows, the approval record.
+- **Validity rule.** An approval is valid only when the plan gate line in `## Human gates` is struck through, carries the person's literal quote, and its `revision <N>` equals the current `Plan Revision`. When the recorded revision differs from the current one, the approval counts as missing. Approved line: `` 2. ~~Approve this plan (with the plan-review summary)~~ — revision <N>, <YYYY-MM-DD> (`<exact quote>`) `` (the struck text keeps the whole gate text). Find the plan gate by its text ("Approve this plan"), not by its number.
+- **Stop line.** When the person stops the plan, the gate is not struck through: `` 2. Approve this plan (with the plan-review summary) — stopped, revision <N>, <YYYY-MM-DD> (`<exact quote>`) ``. No implementation starts until a valid approval is recorded.
+- **What changed since revision N.** Look in this order: Changelog rows after the approved or reviewed revision; `git diff` or `git log -p` of the plan file when it is tracked; the thread. This is also how an edit by the person is found. When none of these shows what changed, say so plainly at the gate. No hash or copy of the plan is stored.
+- **Migration of old plans.** A plan without the `Plan Revision` row is revision 1. A struck-through plan gate with the person's quote and no revision is an approval of revision 1. The first material change of such a plan adds the row with 2 and a Changelog reason. The plan gate of an old plan is found by its text, whatever its number.
+</plan-revision>
 </principles>
 
 ## Plan Creation Process
@@ -35,7 +46,8 @@ Before drafting, read [`./plan.example.md`](./plan.example.md) in full first —
 3. Divide the work into small phases. Each phase must have a Goal, a Description, a `**Verification:**` field listing the exact fast-running checks to run after the phase completes, and a list of tasks with checkboxes. Source checks from Technical Context → Tech Stack / Testing Patterns rather than assuming Node/npm.
 4. Define each task with Description, `**Files:**`, Definition of Done, optional `**Stop Rule:**`, and optional Clues. Label each file `create`, `modify`, or `reuse`; add inline back-references when a file was produced in an earlier task.
 5. Add the mandatory cross-cutting tasks required by the plan rules.
-6. Save the plan following `./plan.example.md` exactly. Do not add or remove sections. The first Changelog row names the template used (for example `Initial plan created from plan.example.md`).
+6. Set `Plan Revision` in `Task Details`: 1 for a new plan; for an existing plan, raise it by one for a material change and record the reason in the Changelog (see `<plan-revision>`).
+7. Save the plan following `./plan.example.md` exactly. Do not add or remove sections. The first Changelog row names the template used (for example `Initial plan created from plan.example.md`).
 
 <definition-of-done-rules>
 Each task must include a definition of done as a checkbox list with at least one objectively reviewer-verifiable check.

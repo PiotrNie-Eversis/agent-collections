@@ -1,0 +1,68 @@
+# .piignore — patterns kept out of Pi's reach.
+# Pi itself reads no ignore file: the generated extension
+# .pi/extensions/eversis-file-exclusions.ts reads this file at runtime and
+# blocks or hides matching paths in Pi's tools. Gitignore syntax.
+# Fourth sibling of the ignore triad (TASK-529): same path *classes* as
+# .cursorignore / .claudeignore / .opencodeignore; see docs/architecture/isolation-strategy.md §4 / §8.1.
+# The "secrets / build" section below is identical line for line in all four files
+# (a drift test enforces it); only the "other-tool packaging" section differs.
+# The installer (merge-ignore-triad.mjs) merges missing framework classes — never wipes consumer entries without opt-in.
+
+# --- Agent Collections: secrets / build ---
+# Dependencies and build output
+node_modules/
+dist/
+build/
+.next/
+coverage/
+out/
+target/
+.turbo/
+.cache/
+# Secrets (.env.example stays readable; Claude Code still denies it)
+.env
+.env.*
+!.env.example
+.env.local
+*.secret
+*.pem
+*.key
+*.p12
+*.pfx
+id_rsa*
+# Lockfiles
+package-lock.json
+yarn.lock
+pnpm-lock.yaml
+bun.lockb
+composer.lock
+Gemfile.lock
+poetry.lock
+Cargo.lock
+go.sum
+# Logs
+*.log
+logs/
+# Video, audio, PDFs and archives
+*.mp4
+*.mov
+*.mp3
+*.pdf
+*.zip
+*.tar
+*.gz
+*.tgz
+*.7z
+*.rar
+# Source maps and minified files
+*.map
+*.min.js
+*.min.css
+
+# --- Agent Collections: other-tool packaging ---
+# Cursor (own packaging for Cursor — exclude from Pi)
+.cursor/
+# OpenCode placeholder (TASK-525)
+adapters/opencode/
+opencode.json
+opencode.jsonc

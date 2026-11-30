@@ -32,7 +32,11 @@ Give every task a Description, a `**Files:**` field, a Definition of Done checkl
 
 Include the required shared tasks for code review, UI verification, and prompt engineering when those domains apply.
 
-### Step 6: Save the Plan Using the Template
+### Step 6: Set the Plan Revision
+
+Set `Plan Revision` in `Task Details`: 1 for a new plan. For an existing plan, raise it by one for a material change and record the reason in the Changelog.
+
+### Step 7: Save the Plan Using the Template
 
 Write the plan as a document that follows `plan.example.md` exactly. Do not add or remove sections from the template.
 
@@ -46,11 +50,14 @@ Write the plan as a document that follows `plan.example.md` exactly. Do not add 
 | No real code                  | No production implementation bodies. Seam artifacts (types, signatures, DTOs) are allowed to clarify contracts.                                                                                                             |
 | Open-questions gate           | No dispatch while any `## Open Questions` row has Status `❓ Open`.                                                                                                                                                         |
 | Mandatory cross-cutting tasks | End with code review via `@eversis-review`. Add `[REUSE]` UI verification for Figma-based UI via `@eversis-review-ui`, and prompt engineering tasks when LLM prompts are in scope.                                          |
+| Plan revision                 | Every plan has a `Plan Revision` row (starts at 1). The Architect raises it for a material change (goal, scope, phases, task content, Files, DoD, verification, security; when in doubt, material), also when the person edited the plan, and writes the reason in the Changelog. Typography, formatting, checkboxes, Changelog rows and the approval record do not raise it. |
+| Approval per revision         | The plan gate line in `## Human gates` is valid only when it is struck through, quotes the person's words and its `revision <N>` equals the current `Plan Revision`: `2. ~~Approve this plan (with the plan-review summary)~~ — revision <N>, <YYYY-MM-DD> (<quote>)`. A stop is recorded as `stopped, revision <N>, <YYYY-MM-DD>` with the quote. |
+| Old plans                     | A plan without a `Plan Revision` row is revision 1; an old struck-through plan gate with a quote is an approval of revision 1, valid until the first material change, which adds the row with 2. |
 
 ## Templates
 
 - [`plan.example.md`](https://gitlab3.eversis.com/eversis-ai/agent-collections/-/blob/master/.ai/skills/eversis-creating-implementation-plans/plan.example.md) — canonical plan structure
-- [`plan-review.example.md`](https://gitlab3.eversis.com/eversis-ai/agent-collections/-/blob/master/.ai/skills/eversis-creating-implementation-plans/plan-review.example.md) — plan review report skeleton
+- [`plan-review.example.md`](https://gitlab3.eversis.com/eversis-ai/agent-collections/-/blob/master/.ai/skills/eversis-creating-implementation-plans/plan-review.example.md) — plan review report skeleton: header with `Reviewed Plan Revision`, BLOCKER fields (`Category`, `Evidence`, `Consequence`, `Minimum correction`) and the `Dispositions (Architect)` table; the report is append-only
 
 ## Connected Skills
 

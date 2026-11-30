@@ -3,8 +3,9 @@
  * Adapter sync CLI.
  * Orchestrates Cursor + Claude generators from core. Zero npm dependencies.
  * Claude also gets role subagents (.claude/agents/, generate-agents.mjs) and
- * the spec artifact hook launcher (.claude/hooks/, generate-hooks.mjs); both
- * are covered by --check.
+ * the hook launchers (.claude/hooks/, generate-hooks.mjs): the spec artifact
+ * guard eversis-validate-spec.cjs and the Plan Reviewer write guard
+ * eversis-plan-review-guard.cjs; both directories are covered by --check.
  * Pi is opt-in via --agents …,pi: the Pi generator runs last on write,
  * and --check delegates to `adapters/pi/generate.mjs --check` (defaults stay
  * cursor,claude, so no .pi/ is created in this repo unless pi is requested).
@@ -152,8 +153,9 @@ function parseArgs(argv) {
           "            Also passed to the Pi generator (.pi/ SSOT pointers) when pi is selected.\n" +
           "  Claude output also includes .claude/agents/eversis-*.md (role subagents from\n" +
           "            adapters/claude/agent-map.yaml) and .claude/hooks/eversis-*.cjs (the\n" +
-          "            spec artifact hook launcher); --check compares both and reports\n" +
-          "            marker-bearing orphans.\n" +
+          "            hook launchers: spec artifact guard eversis-validate-spec.cjs and\n" +
+          "            Plan Reviewer write guard eversis-plan-review-guard.cjs); --check\n" +
+          "            compares both and reports marker-bearing orphans.\n" +
           "\n" +
           "npm: npm run sync:adapters | npm run sync:adapters:check",
       );

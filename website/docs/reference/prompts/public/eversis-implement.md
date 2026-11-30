@@ -30,7 +30,7 @@ Load **`eversis-engineering-manager`** (core: `.ai/rules/orchestration/engineeri
 Delegates to **`eversis-orchestrating-implementation`**, which owns:
 
 - **Quick vs Full flow** selection (Figma/UI always forces Full)
-- Research (approval) → plan → plan review → plan approval → implementation → same-session review
+- Research (approval) → plan → one plan review per plan scope, started by the Architect (Engineering Manager fallback) → plan approval bound to the `Plan Revision` → implementation → same-session review
 - Per-task todos, routing table, and UI verification gate
 - **Continuity:** same-session `eversis-review` → **Fine** + QA draft (unless opt-out)
 - **Fine** + mandatory QA comment draft via `eversis-fine-handoff`
@@ -58,7 +58,7 @@ Start implementation delivery for a feature based on a task description, Jira it
 
 **Input:** Provide at least one of: task description, Jira ID, or `*.plan.md`. Include `*.research.md` when available. You do **not** need to type “Research” — the agent inspects existing artifacts and decides automatically (see **Entry signals** below).
 
-**Artifacts:** Create `*.research.md`, `*.plan.md`, and `*.plan-review.md` only when a gap exists — not on every run. Existing files in the folder resolved by **Spec folder lookup** in `eversis-orchestrating-implementation` may satisfy readiness (exact `docs/specs/<key>/` wins; otherwise a hit is `<key>` or `<key>-`; `proj-1230` is not a hit for `proj-123`; one `<key>-<topic>` hit is used and `docs/specs/<key>/` is not created; two or more `<key>-<topic>` hits with no exact folder stop and ask).
+**Artifacts:** Create `*.research.md`, `*.plan.md`, and `*.plan-review.md` only when a gap exists — not on every run. The Architect starts the one plan review per plan scope (the Engineering Manager only as a fallback), and the plan approval is bound to the plan's `Plan Revision`. Existing files in the folder resolved by **Spec folder lookup** in `eversis-orchestrating-implementation` may satisfy readiness (exact `docs/specs/<key>/` wins; otherwise a hit is `<key>` or `<key>-`; `proj-1230` is not a hit for `proj-123`; one `<key>-<topic>` hit is used and `docs/specs/<key>/` is not created; two or more `<key>-<topic>` hits with no exact folder stop and ask).
 
 **Workflow:** Start at Step 0 in `eversis-orchestrating-implementation` and follow that skill through Step 5 (Fine + `eversis-fine-handoff` in the same response). Do not duplicate orchestration steps in this prompt.
 

@@ -112,8 +112,11 @@ setup_vendor_copy() {
   # zero framework classes into the consumer's ignore files — for
   # .claudeignore specifically, that means permissions.deny in
   # .claude/settings.json ends up with no secrets/build patterns at all.
+  # .piignore (Pi) is the fourth sibling: without it, a --vendor=copy
+  # install with Pi selected writes a .piignore with no framework block, and
+  # the Pi file-exclusion extension enforces nothing.
   local ignore_file
-  for ignore_file in .cursorignore .claudeignore .opencodeignore; do
+  for ignore_file in .cursorignore .claudeignore .opencodeignore .piignore; do
     if [[ -f "${COLLECTIONS_HOME}/${ignore_file}" ]]; then
       cp "${COLLECTIONS_HOME}/${ignore_file}" "${vendor_dir}/${ignore_file}"
     fi

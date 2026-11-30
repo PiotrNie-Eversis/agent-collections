@@ -2,8 +2,13 @@ export type SkillFrontmatter = {
   name?: string;
   description?: string;
   "user-invocable"?: boolean | string;
-  /** Legacy spelling, accepted for one release (removal: AC-175). */
-  "user-invokable"?: boolean | string;
+  /** Top-level keys the server no longer reads; listed only so the validator can report them. */
+  removedKeys?: string[];
+};
+
+/** Frontmatter keys the server no longer reads, mapped to the key that replaces each one. */
+export const REMOVED_KEYS: Readonly<Record<string, string>> = {
+  "user-invokable": "user-invocable",
 };
 
 const FRONTMATTER_RE = /^---\r?\n([\s\S]*?)\r?\n---/;
@@ -33,14 +38,17 @@ export function parseSkillFrontmatter(raw: string): {
     }
     if (key === "name") fm.name = val;
     else if (key === "description") fm.description = val;
-    else if (
-      (key === "user-invocable" || key === "user-invokable") &&
-      indent === ""
-    ) {
+    else if (indent !== "") {
       // Only top-level keys count; a nested key (e.g. under metadata:) is ignored.
+      continue;
+    } else if (key === "user-invocable") {
       if (val === "true" || val === "True") fm[key] = true;
       else if (val === "false" || val === "False") fm[key] = false;
       else fm[key] = val;
+    } else if (Object.hasOwn(REMOVED_KEYS, key)) {
+      // The value is never read; the key is recorded only so the validator can report it.
+      const removed = (fm.removedKeys ??= []);
+      if (!removed.includes(key)) removed.push(key);
     }
   }
   const linesBefore = raw.slice(0, m.index! + m[0].length).split(/\r?\n/);
@@ -50,12 +58,10 @@ export function parseSkillFrontmatter(raw: string): {
 
 /**
  * Effective `/` menu flag of a skill.
- * Precedence: `user-invocable`, else legacy `user-invokable`, else `true`.
+ * Precedence: `user-invocable`, else `true`.
  * A value that is not a boolean after parsing (e.g. `yes`) counts as the default `true`,
  * so only an explicit `false` hides the skill.
  */
 export function resolveUserInvocable(fm: SkillFrontmatter): boolean {
-  const value =
-    fm["user-invocable"] !== undefined ? fm["user-invocable"] : fm["user-invokable"];
-  return value !== false;
+  return fm["user-invocable"] !== false;
 }

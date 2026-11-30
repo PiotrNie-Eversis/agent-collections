@@ -124,7 +124,7 @@ Load and follow skill **`eversis-orchestrating-implementation`** (via MCP `evers
 
 ## Human gates
 
-Follow **`agent-core.md`**: approve research and plan before broad code changes unless Quick Flow criteria are met and the user accepts Quick. The plan gate comes after plan review: the person approves the plan and the plan-review summary together, then code starts.
+Follow **`agent-core.md`**: approve research and plan before broad code changes unless Quick Flow criteria are met and the user accepts Quick. The plan gate comes after plan review: the person approves the plan and the plan-review summary together, then code starts. The Architect starts one plan review per plan scope (you start it only as a fallback); a change at the gate gets no automatic review. The approval is bound to the plan's `Plan Revision`: it is valid only while its recorded revision equals the current one.
 
 On the **first response** of every Implement run (`eversis-implement`), output the Implement readiness block (four required lines, plus any optional lines that apply) as the **first content** (orchestration skill Step 1 — Readiness output contract) before artifacts or code — even when existing plan/research allow skipping Ideate.
 
@@ -161,7 +161,7 @@ See orchestration skill **Gate-closing rule** for the full rule.
 
 ## Key delegates
 
-- Internal prompts (by stable name): `eversis-research`, `eversis-plan`, `eversis-review-plan`, `eversis-implement-ui`, and other `eversis-implement-*` per the routing table in the orchestration skill.
+- Internal prompts (by stable name): `eversis-research`, `eversis-plan`, `eversis-review-plan`, `eversis-implement-ui`, and other `eversis-implement-*` per the routing table in the orchestration skill. `eversis-review-plan` is started by the Architect once per plan scope; you start it only as a fallback.
 - Public prompts: `eversis-review-ui`, `eversis-review`.
 
 Do not skip **UI verification** items tracked in the plan before handoff to code review.
@@ -317,7 +317,7 @@ Mandatory delivery contract for Agent Collections (and consumer projects that ad
 ```text
 Ideate
   → Research   → human gate (approve research before plan)
-  → Plan       → plan review → human gate (approve plan + review summary before broad code)
+  → Plan       → one plan review (Architect-owned) → human gate (approve plan revision + review summary before broad code)
 Implement      → focused changes + quality commands
 Review         → independent check (PASS / BLOCKER / SUGGESTION) — same session as Implement by default
 Fine           → QA comment draft same turn; publish only with explicit human OK
@@ -332,7 +332,7 @@ Quick Flow may SKIP new research/plan **only** after the **adequacy checklist** 
 | Stage | Human approval gate? |
 |-------|----------------------|
 | Research | **Yes** — approve before plan |
-| Plan | **Yes** — approve before broad code, together with the plan-review summary |
+| Plan | **Yes** — approve before broad code, together with the plan-review summary; one Architect-owned review per plan scope, and the approval is bound to the plan's `Plan Revision` |
 | Implement | No (after plan approval / Proceeding) |
 | Review (code) | **No** — runs inside the Implement session by default (Continuity); not a separate human attach gate |
 | Fine (QA draft) | Draft is automatic with Fine; **publish to Jira** needs explicit human OK |

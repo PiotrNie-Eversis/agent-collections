@@ -33,7 +33,7 @@ Short orientation map for AI agents in the **Agent Collections** framework repos
 | Core SSOT | `.ai/` | Rules, skills, prompts |
 | Adapters | `adapters/` | Tool packaging + `sync.mjs` + `profiles/`; `adapters/website/` generates the docs-site prompt pages |
 | MCP | `mcp/eversis-collections-mcp/` | Skills MCP; build with `npm run mcp:build` |
-| Installer and repo scripts | `scripts/` | `setup-agent-collections.sh` + lib; release `release-master.mjs` / `release-to-master.sh` / `check-release-tree.sh`; `sync-changelog.mjs`; `validate-spec-artifacts.mjs` |
+| Installer and repo scripts | `scripts/` | `setup-agent-collections.sh` + lib; release `release-version.mjs` / `release-master.mjs` / `release-to-master.sh` / `check-release-tree.sh`; `sync-changelog.mjs`; `validate-spec-artifacts.mjs` |
 | Templates | `templates/` | AGENTS / stack / MCP seed; Claude templates (`claude-CLAUDE.template.md`, `claude-settings.json`); MCP launcher |
 | Architecture docs | `docs/architecture/` | Mapping, isolation, AGENTS standard, selection schema |
 

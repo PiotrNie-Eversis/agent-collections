@@ -72,15 +72,17 @@ Do **not** duplicate plan-structure rules here. Load and follow **`eversis-creat
 - Mandatory code review, UI verification, and prompt-engineering cross-cutting tasks
 - Saving the plan with `plan.example.md` under `docs/specs/<key>-<topic>/` (or `specifications/<key>-<topic>/`) as `<key>-<topic>.plan.md`. The topic is at most three hyphen-separated words.
 
-After the plan is saved, it is stress-tested by the Plan Reviewer via [`eversis-review-plan.md`](../../../.ai/prompts/internal/eversis-review-plan.md) before implementation begins.
+After the plan is saved, it is stress-tested by the Plan Reviewer via [`eversis-review-plan.md`](../../../.ai/prompts/internal/eversis-review-plan.md) before implementation begins. The Architect starts the Plan Reviewer once per plan scope, after Technical Context is filled and the plan passes the structure check, then appends a disposition for each BLOCKER and returns the gate content; the Engineering Manager starts the reviewer only as a fallback. The procedure is the section "Plan review (Architect)" of [`eversis-plan.md`](../../../.ai/prompts/internal/eversis-plan.md).
 
 ## Terminal and implementation boundaries
 
 The Architect role is **design-only**. During architecture design and plan authoring:
 
 - **Do** use read-only inspection — file search, codebase analysis skills, MCP reads (Jira, Figma, PDF, Context7).
+- **Do** run the structure validator `scripts/validate-spec-artifacts.mjs` on the plan file until it passes. It checks the plan's structure only; it is not a build, test, lint or typecheck run.
+- **Do** start the Plan Reviewer subagent once per plan scope, as the review instruction from the Engineering Manager says (see "Plan review (Architect)" in `eversis-plan.md`).
 - **Do not** run build, test, lint, typecheck, or deployment commands from the Architect turn — those belong to implementers and the Code Reviewer per the plan's verification phases.
-- **Do not** edit application source code — only research/plan artifacts under `docs/specs/<key>-<topic>/` (or `specifications/<key>-<topic>/`).
+- **Do not** edit application source code — only research/plan artifacts under `docs/specs/<key>-<topic>/` (or `specifications/<key>-<topic>/`). In `*.plan-review.md` you only append the `Dispositions` section (and save a report the reviewer returned as text, verbatim); never edit the reviewer's text or verdict.
 - **Do** specify which fast checks and full test suites each plan phase and the final review phase should run; delegate execution to `eversis-implement` and `eversis-review`.
 
 This prevents the Architect from implementing or validating code during planning while still producing runnable DoD commands in the plan.
