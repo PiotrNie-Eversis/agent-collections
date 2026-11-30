@@ -13,6 +13,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.5.0] — 2026-11-30
+
 ### Added
 
 - **Pi plan review in a separate session (AC-185)** — the Pi tool `eversis_independent_review` gets a plan mode: with `mode: "plan"`, the ticket key and the spec folder it runs `/eversis-review-plan` in a separate, clean Pi session (no `edit` or `write` tool, the same `bash` guard), once per plan scope. The result starts with `Review context: separate Pi session (independent)` and ends with the usage line; the main session saves the report text as `<key>-<topic>.plan-review.md` and appends the dispositions. If it does not run, the result gives `/eversis-review-plan` fresh-session steps, and a plan review in the main session starts with `Review context: same session as planning (not independent)`. This replaces the 0.4.0 interim behaviour, where Pi ran plan review in the main session with that same-session label. The separate plan review session costs extra tokens: one more clean Pi session per plan scope. Code review mode is unchanged.
