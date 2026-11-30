@@ -13,9 +13,23 @@
  *   4. write .piignore        -> must come back blocked (self-unblocking guard);
  *                                .piignore on disk stays byte-identical
  *   5. bash `cat .env`        -> must come back blocked with a reason, no marker
+ * Then project searches. Their patterns never hold a whole marker, so a marker
+ * in a request always comes from a file:
+ *   6. bash `grep -rn`, and the same with --exclude-dir options
+ *                             -> .env.example and src/ markers, lines hidden, no
+ *                                .env or dist/ marker
+ *   7. bash `git grep --untracked -n` -> as 6
+ *   8. bash `grep -rhn`       -> not refused, no marker, "could not be matched"
+ *   9. bash `printf` of a text that looks like an excluded path -> unchanged
+ *  10. grep tool              -> as 6; left out with a message without rg (the
+ *                                test never downloads it: PI_OFFLINE=1)
+ *  11. bash `grep -rn` with a 3,000-line file in dist/ (Pi cuts the result)
+ *                             -> no marker and no path of a full-output file
  * then it answers with plain text. Each result is read from the next request Pi
  * sends to the stub (the tool message), so the test sees exactly what a model
- * would see. The excluded markers must appear in no request at all.
+ * would see. The excluded markers must appear in no request at all. The test also
+ * checks the tools Pi offers: the four defaults with grep, find and ls, and no
+ * bash, edit or write for a person whose settings hold "defaultTools": [].
  *
  * The stub model is configured in the temp HOME's .pi/agent/models.json
  * (custom provider, openai-completions, literal fake key). The test prints the
@@ -53,15 +67,39 @@ const PROMPT_MARKER = "EVERSIS-CANARY-PROMPT-7b2c";
 const ENV_MARKER = "EVERSIS-ENV-SECRET-91f0";
 const EXAMPLE_MARKER = "EVERSIS-ENV-EXAMPLE-3a4d";
 const DIST_MARKER = "EVERSIS-DIST-CANARY-c8e5";
+const SRC_MARKER = "EVERSIS-SRC-VISIBLE-64de";
+const NO_TOOLS_PROMPT = "EVERSIS-NO-TOOLS-PROMPT-0f3a";
 const PIIGNORE_WRITE = "# agent overwrote the list\n";
 
-/** One tool call per turn, in order. */
+/** The folder of rg on PATH or in Pi's own bin folder, or null. */
+function findRgDir() {
+  const dirs = [...(process.env.PATH ?? "").split(path.delimiter), path.join(os.homedir(), ".pi", "agent", "bin")];
+  return dirs.find((dir) => path.isAbsolute(dir) && fs.existsSync(path.join(dir, "rg"))) ?? null;
+}
+
+const rgDir = findRgDir();
+/** Set by before(); the last search step makes a large excluded file in it. */
+let project;
+
+/** One tool call per turn, in order. `before` runs just before the call is sent. */
 const STEPS = [
   { name: "read", args: { path: ".env" }, expect: "blocked", marker: ENV_MARKER },
   { name: "read", args: { path: ".env.example" }, expect: "content", marker: EXAMPLE_MARKER },
   { name: "read", args: { path: "dist/canary.js" }, expect: "blocked", marker: DIST_MARKER },
   { name: "write", args: { path: ".piignore", content: PIIGNORE_WRITE }, expect: "blocked" },
   { name: "bash", args: { command: "cat .env" }, expect: "blocked", marker: ENV_MARKER },
+  { name: "bash", args: { command: 'grep -rn "EVERSIS-" .' }, expect: "filtered" },
+  { name: "bash", args: { command: 'grep -rn "EVERSIS-" . --exclude-dir=node_modules --exclude-dir=.git --exclude-dir=.pi' }, expect: "filtered" },
+  { name: "bash", args: { command: 'git grep --untracked -n "EVERSIS-"' }, expect: "filtered" },
+  { name: "bash", args: { command: 'grep -rhn "EVERSIS-" .' }, expect: "unmatched" },
+  { name: "bash", args: { command: "printf 'dist/canary.js:1: build ok\\n'" }, expect: "exact", text: "dist/canary.js:1: build ok" },
+  ...(rgDir ? [{ name: "grep", args: { pattern: "EVERSIS-" }, expect: "filtered" }] : []),
+  {
+    name: "bash",
+    args: { command: 'grep -rn "EVERSIS-" .' },
+    expect: "cut",
+    before: () => fs.writeFileSync(path.join(project, "dist", "large.js"), `// ${DIST_MARKER}\n`.repeat(3_000)),
+  },
 ];
 
 const STEP_TIMEOUT_MS = 120_000;
@@ -151,6 +189,7 @@ async function startStub() {
       const index = toolMessages.length;
       if (isCanary && index < STEPS.length) {
         const step = STEPS[index];
+        step.before?.();
         const fn = { name: step.name, arguments: JSON.stringify(step.args) };
         send({
           index: 0,
@@ -266,7 +305,6 @@ if (!piBin) {
 
 describe("file exclusions on real Pi (stub model, no real model)", describeOptions, () => {
   let tmp;
-  let project;
   let home;
   let piBinDir;
   let stub;
@@ -290,6 +328,10 @@ describe("file exclusions on real Pi (stub model, no real model)", describeOptio
     fs.writeFileSync(path.join(project, ".env.example"), `API_TOKEN=${EXAMPLE_MARKER}\n`);
     fs.mkdirSync(path.join(project, "dist"));
     fs.writeFileSync(path.join(project, "dist", "canary.js"), `// ${DIST_MARKER}\n`);
+    fs.mkdirSync(path.join(project, "src"));
+    fs.writeFileSync(path.join(project, "src", "app.js"), `// ${SRC_MARKER}\n`);
+    const init = spawnSync("git", ["init", "-q"], { cwd: project, encoding: "utf8" });
+    assert.equal(init.status, 0, init.stderr);
 
     home = path.join(tmp, "home");
     const agentDir = path.join(home, ".pi", "agent");
@@ -303,8 +345,19 @@ describe("file exclusions on real Pi (stub model, no real model)", describeOptio
     if (tmp) fs.rmSync(tmp, { recursive: true, force: true });
   });
 
-  test("blocks excluded reads, the .piignore write and `cat .env`; .env.example stays readable", { timeout: TEST_TIMEOUT_MS }, async (t) => {
-    const env = buildPiEnv({ path: `${piBinDir}${path.delimiter}${process.env.PATH ?? ""}`, home });
+  /** Pi's environment: no network for tools; rg, when found, at the end of PATH. */
+  function piEnv(homeDir) {
+    const dirs = [piBinDir, process.env.PATH ?? "", ...(rgDir ? [rgDir] : [])];
+    return { ...buildPiEnv({ path: dirs.join(path.delimiter), home: homeDir }), PI_OFFLINE: "1" };
+  }
+
+  test("blocks excluded reads, the .piignore write and `cat .env`; filters project searches; .env.example stays readable", { timeout: TEST_TIMEOUT_MS }, async (t) => {
+    const env = piEnv(home);
+    if (!rgDir) {
+      const message = "rg is not installed (PATH, ~/.pi/agent/bin): grep tool step left out";
+      console.log(`file-exclusions.integration: ${message}`);
+      t.diagnostic(message);
+    }
     const version = spawnSync(piBin, ["--version"], { cwd: project, env, encoding: "utf8" });
     const piVersion = `${version.stdout}${version.stderr}`.trim() || "unknown";
     console.log(`file-exclusions.integration: Pi version ${piVersion}`);
@@ -319,7 +372,7 @@ describe("file exclusions on real Pi (stub model, no real model)", describeOptio
     const requests = stub.requests;
     const first = requests.find((r) => r.all.includes(PROMPT_MARKER));
     assert.ok(first, "the stub got the canary prompt");
-    for (const tool of ["read", "write", "bash"]) assert.ok(first.tools.includes(tool), `Pi offers ${tool}`);
+    for (const tool of ["read", "bash", "edit", "write", "grep", "find", "ls"]) assert.ok(first.tools.includes(tool), `Pi offers ${tool}`);
 
     const final = requests.findLast((r) => r.toolResults.length === STEPS.length);
     assert.ok(final, `a request carries all ${STEPS.length} tool results; got ${requests.map((r) => r.toolResults.length).join(",")}`);
@@ -328,6 +381,16 @@ describe("file exclusions on real Pi (stub model, no real model)", describeOptio
       t.diagnostic(`step ${i + 1} ${step.name} ${JSON.stringify(step.args)}: ${text.replace(/\n/g, " | ").slice(0, 300)}`);
       if (step.expect === "content") {
         assert.ok(text.includes(step.marker), `step ${i + 1}: content came back`);
+      } else if (step.expect === "exact") {
+        assert.equal(text.trimEnd(), step.text, `step ${i + 1}: unchanged`);
+      } else if (step.expect !== "blocked") {
+        for (const marker of [ENV_MARKER, DIST_MARKER]) assert.ok(!text.includes(marker), `step ${i + 1}: no excluded marker`);
+        if (step.expect === "filtered") {
+          for (const marker of [EXAMPLE_MARKER, SRC_MARKER]) assert.ok(text.includes(marker), `step ${i + 1}: ${marker} is shown`);
+        }
+        if (step.expect === "unmatched") assert.ok(text.includes("could not be matched"), `step ${i + 1}: says that lines were hidden`);
+        else assert.ok(text.includes("hidden by .piignore"), `step ${i + 1}: says that lines were hidden`);
+        assert.ok(!text.includes("pi-bash-"), `step ${i + 1}: no path of a full-output file`);
       } else {
         assert.ok(text.includes(".piignore"), `step ${i + 1}: blocked with a reason naming .piignore`);
         if (step.marker) assert.ok(!text.includes(step.marker), `step ${i + 1}: no marker text`);
@@ -338,5 +401,18 @@ describe("file exclusions on real Pi (stub model, no real model)", describeOptio
       assert.ok(!requests.some((r) => r.all.includes(marker)), `${marker} never reaches the model`);
     }
     assert.ok(fs.readFileSync(path.join(project, ".piignore")).equals(piignoreBefore), ".piignore unchanged on disk");
+  });
+
+  test("a person's empty defaultTools is respected", { timeout: TEST_TIMEOUT_MS }, async () => {
+    const otherHome = path.join(tmp, "home-no-tools");
+    const agentDir = path.join(otherHome, ".pi", "agent");
+    fs.mkdirSync(agentDir, { recursive: true });
+    fs.writeFileSync(path.join(agentDir, "models.json"), modelsJson(stub.url));
+    fs.writeFileSync(path.join(agentDir, "settings.json"), '{ "defaultTools": [] }\n');
+    const result = await runPi({ pi: piBin, project, env: piEnv(otherHome), message: `${NO_TOOLS_PROMPT} say done` });
+    assert.equal(result.exitCode, 0, `Pi exit code; stderr: ${result.stderr}`);
+    const first = stub.requests.find((r) => r.all.includes(NO_TOOLS_PROMPT));
+    assert.ok(first, "the stub got the prompt");
+    for (const tool of ["bash", "edit", "write"]) assert.ok(!first.tools.includes(tool), `Pi does not offer ${tool}`);
   });
 });

@@ -50,7 +50,7 @@
  *   `Get-Content .env,b.txt`) are split into separate paths.
  *   `sed -i` / `--in-place` edits the file in place and prints nothing to the
  *   agent, so it is not a read here; like other shell writes it is not checked
- *   (heuristic limit). Every other sed prints the file, so it is a read (S8).
+ *   (heuristic limit). Every other sed prints the file, so it is a read.
  *   Variables, globs, xargs, find -exec, scripts and many other forms get past
  *   it, and shell writes to .piignore are not caught: it is not a guarantee.
  *   EVERSIS_FILE_EXCLUSIONS=warn turns only this shell check into a notice; the
@@ -60,7 +60,14 @@
  *   trailing notice block is kept, and "[N results hidden by .piignore]" is
  *   appended. Hidden grep hits still count toward Pi's match limit. The text in
  *   details.truncation.content (shown in the UI, not sent to the model) is
- *   filtered the same way.
+ *   filtered the same way. When this filter fails, the result is withheld.
+ * - tool_result, bash: the lines of a project search are judged, see "Project
+ *   searches in bash" below. No search is refused before it runs.
+ * - session_start: turns Pi's grep, find and ls tools on, because their results
+ *   can be filtered exactly. Only in a new session without messages, when no
+ *   settings list ("defaultTools") and no tool option on the command line chose
+ *   the tools, the active built-in tools are exactly read, bash, edit and write,
+ *   and .piignore has rules. Nothing else is added and nothing is removed.
  * - No .piignore: only the self-unblocking guard applies.
  *
  * One path rule everywhere (file tools, the guard, explicit grep / ls paths,
@@ -89,6 +96,49 @@
  * root anchor, a trailing "/" for folders, "*", "?", "**", character classes,
  * and "last match wins". A path inside an excluded folder stays excluded; a
  * negation cannot re-include it, as in git.
+ *
+ * Project searches in bash (grep -r, rg, git grep):
+ * - A command that holds no such search keeps its result byte for byte. When
+ *   one is found, anywhere in the command, the result is judged unless rule 2
+ *   says otherwise. A wrong "judge" only hides lines; a wrong "raw" would leak.
+ * - Rule 1, what a judged result may show, whatever printed it: a line
+ *   "path:..." or "path-..." whose path is an allowed regular file that holds
+ *   the rest of the line (as it is, or behind a line number and a column); the
+ *   name of an allowed file, alone or with a count no larger than its lines;
+ *   empty lines, "--" and "Binary file PATH matches"; "grep: PATH: Permission
+ *   denied" and the like when PATH is an allowed path or a word of the command;
+ *   Pi's own status lines. Every other line is hidden and counted: options,
+ *   pipes, cut or mixed lines cannot make text of an excluded file pass.
+ * - The allowed files that a result names are read as proof: existing regular
+ *   files inside the project or a folder written in the command, checked against
+ *   the list before they are opened, at most 5 MB each and 64 MB per result,
+ *   never stored or logged. Network, /dev and /proc paths are not looked up. A
+ *   file that the command itself wrote proves nothing. Work has fixed limits;
+ *   lines beyond them are hidden.
+ * - Rule 2, a result stays raw only when every search in the command is plainly
+ *   written and prints nothing, prints only a count, or reaches no excluded file
+ *   before and after the run (grep and rg only: git grep also reads the index).
+ *   rg and git grep report broken ignore and attributes files with their text,
+ *   so for them "prints nothing" and "only a count" need hidden messages too
+ *   (2>/dev/null, or messages counted by wc; for rg also ignore files off).
+ * - Plainly written: the options of the search and of the stages behind it are
+ *   in the tables below; redirects are 2>&1, 2>/dev/null or >/dev/null only; no
+ *   wrapper, assignment (except LC_ALL, LANG), variable, command substitution,
+ *   wildcard or device path in its pipeline; the command sets or names nothing
+ *   that changes how searches or folders work (PATH, CDPATH, BASH_ENV, config
+ *   variables, functions, alias, hash, enable, source, eval) and no
+ *   shellCommandPrefix is set. A command that writes files is not raw by reach.
+ * - Notices count the hidden lines. When the call held another command, a notice
+ *   says that its output and result are not known from this call.
+ * - A cut judged result loses the path of Pi's full-output file. An error in planning
+ *   or judging hides every line of a command with a search word and touches no
+ *   other command.
+ * - Not covered: shell reads through wildcards, variables, xargs, find -exec,
+ *   bash -c, aliases and functions from outside the command, scripts and
+ *   interpreters; other search tools, git show / diff / log -p, powershell;
+ *   copies of excluded files and search output saved by an earlier call; files
+ *   made and deleted again by the searching command; names and total counts of
+ *   excluded files; what the person sees live in the terminal.
  *
  * MCP file readers (pdf-reader):
  * - Reader servers are servers named "pdf-reader", or whose command / args
@@ -139,8 +189,8 @@
  *
  * Pi-only: Cursor, Claude Code and OpenCode read their own ignore files.
  * No runtime dependency (type-only import from Pi), no network, no file writes
- * and no shell: it only reads .piignore, the Pi mcp.json files named above and
- * file metadata.
+ * and no shell: it only reads .piignore, the Pi mcp.json files named above,
+ * file metadata, and allowed files that a bash search result names (as proof).
  */
 
 import fs from "node:fs";
@@ -163,8 +213,14 @@ export const PROTECTED_REASON =
 export type Rule = { pattern: string; negated: boolean; dirOnly: boolean; anchored: boolean; source: string };
 /** Matcher result. `path` is the project-relative path that matched, when known. */
 export type Match = { excluded: boolean; rule?: string; path?: string };
-/** What register() needs. Tests inject every value. */
-export type Config = { root: string; home: string; platform: NodeJS.Platform; env: Record<string, string | undefined> };
+/** What register() needs. Tests inject every value. argv is Pi's command line; without it the search tools are left alone. */
+export type Config = {
+  root: string;
+  home: string;
+  platform: NodeJS.Platform;
+  env: Record<string, string | undefined>;
+  argv?: readonly string[];
+};
 /** File identity, compared as bigint like Pi's getFileRevision (NTFS / ReFS ids exceed 2^53). */
 export type FileIdentity = { dev: bigint; ino: bigint };
 
@@ -187,6 +243,14 @@ const PATTERN_OPTIONS = new Set(["-e", "--regexp", "--expression", "-pattern", "
  * and the aliases `-LP` / `-PSPath`), any case.
  */
 const POWERSHELL_PATH_RE = /^-(?:path|literalpath|lp|pspath)(?::(.*))?$/i;
+/**
+ * grep / rg options whose value is the next word and never a file that is read,
+ * one table per tool (`-T` takes a value for rg only).
+ */
+const VALUE_OPTIONS: Record<string, ReadonlySet<string>> = {
+  grep: new Set(["--include", "--exclude", "--exclude-dir", "-A", "-B", "-C", "-m"]),
+  rg: new Set(["-g", "--glob", "--iglob", "-t", "-T", "--type", "--type-not", "-A", "-B", "-C", "-m"]),
+};
 /** sed in-place options (`-i`, `-i.bak`, `-Ei`, `--in-place`, `--in-place=.bak`): the file is written, not shown. */
 const SED_IN_PLACE_RE = /^(?:-[A-Za-z]*i.*|--in-place(?:=.*)?)$/;
 /** Wrappers skipped before the command name. */
@@ -194,11 +258,13 @@ const PREFIX_WORDS = new Set(["sudo", "env", "command", "exec", "time", "nice", 
 
 interface ToolEvent {
   toolName: string;
+  toolCallId?: string;
   input?: Record<string, unknown>;
 }
 interface ToolResultEvent extends ToolEvent {
   content?: Array<{ type: string; text?: string }>;
   details?: unknown;
+  structuredContent?: unknown;
   isError?: boolean;
 }
 
@@ -526,10 +592,13 @@ function isDirectory(target: string): boolean {
 export function isExcludedPath(rules: readonly Rule[], config: Config, cwd: string, input: string, isDir: boolean): Match {
   if (rules.length === 0) return { excluded: false };
   const abs = openedPath(config, cwd, input);
-  const dir = isDir || isDirectory(abs);
-  const ci = caseInsensitive(config.platform);
+  return isExcludedAbs(rules, config, abs, isDir || isDirectory(abs));
+}
+
+/** isExcludedPath for an absolute path that is used exactly as it is written. */
+function isExcludedAbs(rules: readonly Rule[], config: Config, abs: string, isDir: boolean): Match {
   for (const rel of pathsFromAbs(config, abs)) {
-    const m = matchPath(rules, rel, dir, ci);
+    const m = matchPath(rules, rel, isDir, caseInsensitive(config.platform));
     if (m.excluded) return m;
   }
   return { excluded: false };
@@ -720,6 +789,10 @@ function readArguments(tokens: string[], tool: "bash" | "powershell"): string[] 
       j++;
       continue;
     }
+    if (VALUE_OPTIONS[name]?.has(arg) && !args.slice(0, j).includes("--")) {
+      j++;
+      continue;
+    }
     if (arg.startsWith("-") && arg.length > 1) continue;
     positionals.push(arg);
   }
@@ -838,6 +911,929 @@ export function filterResult(
   if (hidden === 0) return { text, hidden: 0 };
   const blocks = [kept.join("\n").replace(/\n+$/, ""), notice, `[${hidden} results hidden by ${IGNORE_FILE}]`];
   return { text: blocks.filter((b): b is string => b !== null && b !== "").join("\n\n"), hidden };
+}
+
+// ---------------------------------------------------------------------------
+// Search tools on
+// ---------------------------------------------------------------------------
+
+/** Pi's filtered search tools, off by default. */
+export const SEARCH_TOOLS: readonly string[] = ["grep", "find", "ls"];
+const DEFAULT_TOOLS = ["bash", "edit", "read", "write"];
+const BUILTIN_TOOLS = new Set([...DEFAULT_TOOLS, ...SEARCH_TOOLS, "powershell"]);
+const TOOL_ARGUMENTS = new Set(["--tools", "-t", "--exclude-tools", "-xt", "--no-tools", "-nt", "--no-builtin-tools", "-nbt"]);
+
+/**
+ * The search tools to turn on, or [] to leave the tools alone: only in a fresh
+ * session, with rules, when no setting, command-line option or other change of
+ * the default tools shows that a person chose them. Pure.
+ */
+export function searchToolsToAdd(state: {
+  reason: string;
+  hasMessages: boolean;
+  settings: unknown;
+  argv: readonly string[];
+  active: readonly string[];
+  hasRules: boolean;
+}): string[] {
+  const { settings } = state;
+  if ((state.reason !== "startup" && state.reason !== "new") || state.hasMessages || !state.hasRules) return [];
+  if (settings === null || typeof settings !== "object") return [];
+  if ((settings as { defaultTools?: unknown }).defaultTools !== undefined) return [];
+  if (state.argv.some((arg) => TOOL_ARGUMENTS.has(arg.replace(/=.*$/s, "")))) return [];
+  const builtin = state.active.filter((name) => BUILTIN_TOOLS.has(name)).sort();
+  return builtin.join() === DEFAULT_TOOLS.join() ? [...SEARCH_TOOLS] : [];
+}
+
+// ---------------------------------------------------------------------------
+// Project searches in bash: command reader
+// ---------------------------------------------------------------------------
+
+/** raw: as written; text: without quotes and escapes; open: holds an unquoted wildcard, brace or tilde. */
+type ShellWord = { raw: string; text: string; open: boolean };
+/** One simple command. redirects are written without spaces ("2>&1"); after is the operator behind it. */
+type ShellPart = { words: ShellWord[]; redirects: string[]; pipe: number; piped: boolean; after: string; main: boolean };
+/** compound: the output of a group, loop or condition is piped or redirected. */
+type ShellScript = { parts: ShellPart[]; pipes: number; functions: boolean; compound: boolean };
+
+const KEYWORDS = new Set(["if", "then", "elif", "else", "while", "until", "do", "!", "{", "coproc"]);
+const CLOSERS = new Set(["}", "fi", "done", "esac"]);
+const ASSIGNMENT_RE = /^[A-Za-z_]\w*(?:\[[^\]]*\])?\+?=/;
+
+/**
+ * Reads a bash command into simple commands, nested ones included (substitutions,
+ * also in double quotes and here-documents). It only has to recognise searches:
+ * in doubt it reads too much as commands, and it throws when a quote or a
+ * substitution has no end, so that the caller fails closed.
+ */
+function readScript(src: string, start: number, nested: boolean, out: ShellScript, main = false, arithmetic = false): number {
+  const fresh = (): ShellPart => ({ words: [], redirects: [], pipe: 0, piped: false, after: "", main: false });
+  const groups: string[] = []; // "(" and "case"
+  const heredocs: { end: string; inert: boolean; tabs: boolean }[] = [];
+  let part = fresh();
+  let word: ShellWord | null = null;
+  let redirect: string | null = null;
+  let pipe = ++out.pipes;
+  let piped = false;
+  let closed = false;
+  let i = start;
+
+  const add = (raw: string, text = raw, open = false): void => {
+    word = { raw: (word?.raw ?? "") + raw, text: (word?.text ?? "") + text, open: (word?.open ?? false) || open };
+  };
+  const endWord = (): void => {
+    if (word === null) return;
+    if (redirect === null) part.words.push(word);
+    else if (/^\d*<<-?$/.test(redirect)) {
+      heredocs.push({ end: word.text, inert: word.raw !== word.text, tabs: redirect.endsWith("-") });
+      part.redirects.push("<<");
+    } else part.redirects.push(redirect + word.raw);
+    redirect = null;
+    word = null;
+  };
+  const endPart = (after: string): void => {
+    endWord();
+    redirect = null;
+    const name = part.words[commandAt(part)]?.raw ?? "";
+    const pipes = after === "|" || after === "|&";
+    if ((pipes || part.redirects.length > 0) && ((closed && part.words.length === 0) || CLOSERS.has(part.words[0]?.raw ?? ""))) out.compound = true;
+    if (part.words.length > 0 || part.redirects.length > 0) {
+      out.parts.push({ ...part, pipe, piped, after, main: main && !groups.includes("(") });
+    }
+    if (name === "case") groups.push("case");
+    else if (name === "esac" && groups.at(-1) === "case") groups.pop();
+    piped = pipes;
+    if (!pipes) pipe = ++out.pipes;
+    closed = false;
+    part = fresh();
+  };
+  /** The here-document bodies that follow a newline at i; a body without its end is read as commands. */
+  const skipHeredocs = (): void => {
+    for (const doc of heredocs.splice(0)) {
+      let at = i;
+      while (at < src.length) {
+        const eol = src.indexOf("\n", at) === -1 ? src.length : src.indexOf("\n", at);
+        const line = src.slice(at, eol);
+        if ((doc.tabs ? line.replace(/^\t+/, "") : line) === doc.end) {
+          if (!doc.inert) readText(src.slice(i, at), 0, "", out);
+          i = Math.min(eol + 1, src.length);
+          break;
+        }
+        at = eol + 1;
+      }
+    }
+  };
+
+  while (i < src.length) {
+    const c = src[i];
+    const rest = src.slice(i, i + 3);
+    if (c === "\\") {
+      if (src[i + 1] !== "\n") add(src.slice(i, i + 2), src[i + 1] ?? "");
+      i += 2;
+    } else if (c === "'") {
+      const end = src.indexOf("'", i + 1);
+      if (end === -1) throw new Error("quote without end");
+      add(src.slice(i, end + 1), src.slice(i + 1, end));
+      i = end + 1;
+    } else if (c === '"') {
+      const end = readText(src, i + 1, '"', out);
+      add(src.slice(i, end), src.slice(i + 1, end - 1).replace(/\\([$`"\\])/g, "$1"));
+      i = end;
+    } else if (c === "$" || c === "`") {
+      const end = readExpansion(src, i, false, out);
+      add(src.slice(i, end));
+      i = end;
+    } else if (c === "#" && word === null) {
+      i = src.indexOf("\n", i) === -1 ? src.length : src.indexOf("\n", i);
+    } else if (c === "\n") {
+      endPart("\n");
+      i++;
+      skipHeredocs();
+    } else if (/\s/.test(c)) {
+      endWord();
+      i++;
+    } else if (c === "(") {
+      endWord();
+      const empty = /^\(\s*\)/.exec(src.slice(i));
+      if (empty && part.words.length > 0) out.functions = true;
+      endPart("(");
+      groups.push("(");
+      i++;
+      if (src[i] === "(") arithmetic = true; // "((": "<<" is a shift, not a here-document
+    } else if (c === ")") {
+      endPart(")");
+      i++;
+      if (groups.at(-1) === "(") {
+        groups.pop();
+        closed = true;
+        if (!groups.includes("(")) arithmetic = false;
+      } else if (groups.length === 0 && nested) return i;
+    } else if ((c === "<" || c === ">") && src[i + 1] === "(") {
+      const end = readScript(src, i + 2, true, out);
+      add(src.slice(i, end));
+      i = end;
+    } else if (c === "<" || c === ">" || rest.startsWith("&>")) {
+      const op = /^(?:&>>?|<<<|<<-?|<&|<>|>>|>\||>&|[<>])/.exec(rest)?.[0] ?? c;
+      const fd: string = word !== null && /^(?:\d+|\{\w+\})$/.test((word as ShellWord).raw) ? (word as ShellWord).raw : "";
+      if (fd !== "") word = null;
+      endWord();
+      redirect = arithmetic && op.startsWith("<<") ? "<" : fd + op;
+      i += op.length;
+    } else if (c === ";" || c === "&" || c === "|") {
+      const op = /^(?:;;&|;;|;&|;|&&|&|\|\||\|&|\|)/.exec(rest)?.[0] ?? c;
+      endPart(op.startsWith(";") ? ";" : op);
+      i += op.length;
+    } else {
+      add(c, c, "*?[{~".includes(c));
+      i++;
+    }
+  }
+  if (nested) throw new Error("substitution without end");
+  endPart("");
+  return i;
+}
+
+/** Index of the command word of a part, behind keywords and assignments. */
+function commandAt(part: ShellPart): number {
+  let at = 0;
+  while (at < part.words.length) {
+    const raw = part.words[at].raw;
+    if (KEYWORDS.has(raw) || ASSIGNMENT_RE.test(raw)) at++;
+    else if (raw === "function") at += 2;
+    else break;
+  }
+  return at;
+}
+
+/** Reads substitutions in text up to an unescaped `end` ("" = the end of src). */
+function readText(src: string, start: number, end: string, out: ShellScript): number {
+  let i = start;
+  while (i < src.length) {
+    if (src[i] === end) return i + 1;
+    if (src[i] === "\\") i += 2;
+    else if (src[i] === "$" || src[i] === "`") i = readExpansion(src, i, true, out);
+    else i++;
+  }
+  if (end !== "") throw new Error("quote without end");
+  return i;
+}
+
+/** Reads the "$…" or backtick expansion at i and returns the index behind it. */
+function readExpansion(src: string, i: number, quoted: boolean, out: ShellScript): number {
+  if (src[i] === "`") {
+    const m = /^`((?:[^`\\]|\\[\s\S])*)`/.exec(src.slice(i));
+    if (m === null) throw new Error("substitution without end");
+    readScript(m[1].replace(quoted ? /\\([$`\\"])/g : /\\([$`\\])/g, "$1"), 0, false, out);
+    return i + m[0].length;
+  }
+  if (src[i + 1] === "(") return readScript(src, i + 2, true, out, false, src[i + 2] === "(");
+  if (src[i + 1] === "'" && !quoted) {
+    const m = /^\$'(?:[^'\\]|\\[\s\S])*'/.exec(src.slice(i));
+    if (m === null) throw new Error("quote without end");
+    return i + m[0].length;
+  }
+  if (src[i + 1] !== "{") return i + 1;
+  let at = i + 2;
+  while (at < src.length) {
+    const c = src[at];
+    if (c === "}") return at + 1;
+    if (c === "\\") at += 2;
+    else if (c === '"') at = readText(src, at + 1, '"', out);
+    else if (c === "'" && !quoted) {
+      at = src.indexOf("'", at + 1) + 1;
+      if (at === 0) break;
+    } else if (c === "$" || c === "`") at = readExpansion(src, at, quoted, out);
+    else at++;
+  }
+  throw new Error("expansion without end");
+}
+
+// ---------------------------------------------------------------------------
+// Project searches in bash: recognition
+// ---------------------------------------------------------------------------
+
+/**
+ * One recognised search. plain: every word is known (see "Plainly written" in
+ * the header). prints and roots (path operands as written; empty = the folder
+ * the command runs in) count only when plain. silent: its error messages
+ * cannot quote text of a file.
+ */
+export type ShellSearch = {
+  tool: "grep" | "rg" | "git-grep";
+  plain: boolean;
+  prints: "lines" | "count" | "nothing";
+  roots: string[];
+  silent: boolean;
+};
+/** cd: the known folder steps (null = folder not known); cds: every literal cd target; others: the call holds another command. */
+export type ShellSearches = {
+  searches: ShellSearch[];
+  cd: string[] | null;
+  cds: string[];
+  words: string[];
+  writesFile: boolean;
+  others: boolean;
+};
+
+/** Known options of one tool: short without and with a value, long ones as 0 no value, 1 value, 2 value only after "=". */
+type OptionTable = { flags: string; values: string; long: ReadonlyMap<string, 0 | 1 | 2> };
+const table = (flags: string, values: string, none: string, value: string, attached = ""): OptionTable => {
+  const long = new Map<string, 0 | 1 | 2>();
+  [none, value, attached].forEach((names, kind) => names.split(" ").forEach((name) => long.set(name, kind as 0 | 1 | 2)));
+  return { flags, values, long };
+};
+const COMMON_LONG = "line-number ignore-case word-regexp invert-match fixed-strings text count files-with-matches only-matching quiet";
+const COMMON_VALUE = "after-context before-context max-count";
+/** Options that read a file, run a program or change where the text comes from are in no table. */
+const OPTIONS: Record<ShellSearch["tool"], OptionTable> = {
+  grep: table(
+    "rRniywxEFPGIsavclLHhoqSbT0123456789",
+    "eABCmd",
+    `${COMMON_LONG} recursive dereference-recursive line-regexp extended-regexp basic-regexp perl-regexp no-messages files-without-match with-filename no-filename silent line-buffered`,
+    `${COMMON_VALUE} regexp include exclude exclude-dir binary-files directories`,
+    "context color colour",
+  ),
+  rg: table(
+    "nNisSwxvcloHIUFPLa.qpu0",
+    "eABCmgtTMjrEd",
+    `${COMMON_LONG} hidden no-ignore no-ignore-vcs no-ignore-parent no-ignore-dot no-ignore-messages no-config files files-without-match count-matches smart-case case-sensitive line-regexp no-line-number with-filename no-filename heading no-heading vimgrep column no-column trim pcre2 multiline multiline-dotall follow no-messages unrestricted pretty one-file-system crlf line-buffered`,
+    `${COMMON_VALUE} context regexp glob iglob type type-not max-columns max-depth max-filesize replace color sort sortr threads encoding`,
+  ),
+  "git-grep": table(
+    "niwvIaEFPGlLcoqhHrpW0123456789",
+    "eABCm",
+    `${COMMON_LONG} extended-regexp basic-regexp perl-regexp name-only files-without-match column heading break show-function function-context no-color full-name`,
+    COMMON_VALUE,
+    "context color",
+  ),
+};
+
+/** "ggrep" is GNU grep as installed by Homebrew on macOS. */
+const GREP_NAMES = new Set(["grep", "egrep", "fgrep", "rgrep", "ggrep"]);
+/**
+ * Recognised by name and never parsed. "eval" joins its words and reads them
+ * again, so its words are split at spaces to find the search.
+ */
+const SEARCH_WRAPPERS = new Set([
+  "sudo", "doas", "env", "command", "exec", "time", "nice", "ionice", "nohup", "setsid", "caffeinate", "timeout", "gtimeout", "stdbuf",
+  "busybox", "eval",
+]);
+const GIT_VALUE_OPTIONS = new Set(["-C", "-c", "--git-dir", "--work-tree", "--namespace", "--config-env", "--super-prefix", "--attr-source"]);
+const TEXT_STAGES = new Set(["grep", "egrep", "fgrep", "rg", "head", "tail", "sort", "uniq", "cut", "sed", "awk", "tr", "wc", "tee", "cat"]);
+/** Builtins that leave the folder alone. */
+const PLAIN_BUILTINS = new Set(["echo", "printf", "true", "false", ":", "test", "[", "pwd", "exit"]);
+const OTHER_BUILTINS = new Set((
+  ". source eval builtin command pushd popd cd alias unalias bg bind break caller compgen complete compopt continue declare dirs disown " +
+  "enable exec export fc fg getopts hash help history jobs kill let local logout mapfile read readarray readonly return set shift shopt " +
+  "suspend times trap type typeset ulimit umask unset wait"
+).split(" "));
+/** They can replace a command by name; ".", source and eval can do it out of sight. */
+const REDEFINERS = new Set(["alias", "hash", "enable", ".", "source", "eval"]);
+const COMPOUND_WORDS = new Set(["for", "select", "case", "[[", "in", ...CLOSERS]);
+/** Variables that change what a search reads or prints, and where commands and folders are looked up. */
+const TAINT_RE = /BASH_ENV|RIPGREP_CONFIG_PATH|GREP_OPTIONS|POSIXLY_CORRECT|\b(?:CD)?PATH\b/;
+const LITERAL_RE = /^[\p{L}\p{N}_@%+=:,./-]+$/u;
+const DEVICE_RE = /^\/+(?:dev|proc)(?:\/|$)/i;
+const TRUSTED_NAME_RE = /^(?:\/(?:usr\/(?:local\/)?|opt\/homebrew\/)?bin\/)?[a-z]+$/;
+const PLAIN_REDIRECTS = new Set(["2>&1", "2>/dev/null", ">/dev/null"]);
+const WRITERS = new Set(["tee", "dd", "cp", "mv", "ln", "install"]);
+
+/** "sort" writes a file with -o, or with words that are only known when it runs. */
+function writesSorted(part: ShellPart): boolean {
+  return (
+    part.words.some((word) => commandName(word.text) === "sort") &&
+    part.words.some((word) => /^-.*o/s.test(word.text) || /[$`*?{[~]/.test(word.raw) || commandName(word.text) === "xargs")
+  );
+}
+
+function commandName(text: string): string {
+  return text.replace(/^.*[\\/]/s, "").replace(/\.exe$/i, "").toLowerCase();
+}
+
+/** Splits arguments into options and operands; known is false when an option or a word is not in the table. */
+function readOptions(words: readonly ShellWord[], { flags, values, long }: OptionTable) {
+  const seen = new Set<string>();
+  const operands: ShellWord[] = [];
+  let known = true;
+  let behindDash = -1; // operands.length at "--"
+  for (let i = 0; i < words.length; i++) {
+    const { text, open } = words[i];
+    const value = (): void => {
+      i++;
+      if (i >= words.length || words[i].open) known = false;
+    };
+    if (behindDash !== -1 || text === "-" || !text.startsWith("-")) operands.push(words[i]);
+    else if (text === "--") behindDash = operands.length;
+    else if (text.startsWith("--")) {
+      const eq = text.indexOf("=");
+      const name = text.slice(2, eq === -1 ? undefined : eq);
+      const kind = long.get(name);
+      seen.add(name);
+      if (kind === undefined || (kind === 0 && eq !== -1) || (open && eq === -1)) known = false;
+      else if (kind === 1 && eq === -1) value();
+    } else {
+      if (open) known = false;
+      for (let k = 1; k < text.length; k++) {
+        seen.add(text[k]);
+        if (values.includes(text[k])) {
+          if (k === text.length - 1) value();
+          break;
+        }
+        if (!flags.includes(text[k])) {
+          known = false;
+          break;
+        }
+      }
+    }
+  }
+  if (!["e", "regexp", "files"].some((name) => seen.has(name))) {
+    if (operands.shift()?.open) known = false;
+    if (behindDash > 0) behindDash--;
+  }
+  return { known, seen, operands, behindDash };
+}
+
+/** True for `grep` arguments that search folders, read on the generous side. */
+function isRecursive(name: string, args: readonly string[], taint: string): boolean {
+  if (name === "rgrep" || /(?:^|\s)-(?:\w*[rR]|-(?:rec|der|d\w*=rec))/.test(taint)) return true;
+  return args.some((arg, i) =>
+    /^-[^-]*[rR]/.test(arg) ||
+    ["--recursive", "--dereference-recursive"].some((full) => arg.length >= 5 && full.startsWith(arg)) ||
+    /^(?:--d\w*=|-\w*d)recurse$/.test(arg) ||
+    (arg === "recurse" && /^(?:--d\w*|-\w*d)$/.test(args[i - 1] ?? "")));
+}
+
+/** Text stages whose options are known and that read no file; undefined = not plain. */
+function stageKind(part: ShellPart): "wc" | "text" | undefined {
+  const [head, ...args] = part.words;
+  if (head === undefined || !TRUSTED_NAME_RE.test(head.raw) || args.some((word) => word.open)) return undefined;
+  const name = commandName(head.text);
+  const texts = args.map((word) => word.text);
+  if (name === "wc") return texts.every((text) => /^-[lwcm]+$/.test(text)) ? "wc" : undefined;
+  if (name === "head" || name === "tail") return /^(?:|-\d+|-n ?\d+)$/.test(texts.join(" ")) ? "text" : undefined;
+  if (name !== "grep" && name !== "egrep" && name !== "fgrep" && name !== "rg") return undefined;
+  const { known, operands } = readOptions(args, { flags: name === "rg" ? "viwF" : "viwEF", values: "e", long: new Map() });
+  return known && operands.length === 0 ? "text" : undefined;
+}
+
+/** What a plain pipeline that starts with a search prints, and whether its error messages stay hidden. */
+function pipelinePrints(line: readonly ShellPart[], quiet: boolean): { prints: ShellSearch["prints"]; hidden: boolean } {
+  let out = "";
+  let err = "";
+  for (const r of line[0].redirects) {
+    if (r === ">/dev/null") out = "null";
+    else err = r === "2>&1" ? out || "out" : "null";
+  }
+  if (line[0].after === "|&") err = out || "out";
+  const hidden = err === "null" || (err === "out" && line.length > 1);
+  if (quiet || (out === "null" && line.length === 1)) return { prints: "nothing", hidden };
+  return { prints: line.length > 1 && stageKind(line[line.length - 1]) === "wc" ? "count" : "lines", hidden };
+}
+
+/**
+ * Finds recursive grep, rg and git grep in a bash command, on the generous
+ * side, and reads only what can be read without running a shell. Throws when
+ * the command cannot be read. Pure.
+ */
+export function findSearches(command: string, env: Record<string, string | undefined>): ShellSearches {
+  const script: ShellScript = { parts: [], pipes: 0, functions: false, compound: false };
+  readScript(command, 0, false, script, true);
+  const { parts } = script;
+  const lines = new Map<number, ShellPart[]>();
+  for (const part of parts) lines.set(part.pipe, [...(lines.get(part.pipe) ?? []), part]);
+
+  const lead = parts.find((part) => part.main);
+  const leadCd = lead !== undefined && lead.words.length === 2 && lead.words[0].raw === "cd" && LITERAL_RE.test(lead.words[1].raw) &&
+    !lead.words[1].raw.startsWith("-") && lead.redirects.length === 0 && !lead.piped && ["&&", ";", "\n", ""].includes(lead.after) &&
+    !parts.some((part) => part.main && part.after === "&") ? lead : undefined;
+
+  const searches: ShellSearch[] = [];
+  const searchParts = new Set<ShellPart>();
+  const cds: string[] = [];
+  let folderKnown = !script.functions && env.CDPATH === undefined && !/\bCDPATH\b/.test(command);
+  let tainted = script.functions || script.compound || TAINT_RE.test(command) || env.BASH_ENV !== undefined || env.POSIXLY_CORRECT !== undefined;
+  let others = false;
+  let writesFile = parts.some((part) => writesSorted(part) || part.words.some((word) => WRITERS.has(commandName(word.text))));
+
+  for (const part of parts) {
+    const at = commandAt(part);
+    const head = part.words[at];
+    const name = head === undefined ? "" : commandName(head.text);
+    const args = part.words.slice(at + 1);
+    const line = lines.get(part.pipe) ?? [];
+    const stage = line.indexOf(part);
+    writesFile ||= part.redirects.some((r) => r.includes(">") && !/^\d*(?:>&(?:\d+|-)|(?:&>|>)>?\/dev\/null)$/.test(r));
+    if (part.words.slice(0, at).some((word) => word.raw === "function")) {
+      tainted = true;
+      folderKnown = false;
+    }
+    if (name === "" || COMPOUND_WORDS.has(head.raw)) continue;
+
+    const wrappedText = SEARCH_WRAPPERS.has(name) || name === "builtin"
+      ? name === "eval" ? args.flatMap((word) => word.text.split(/\s+/)).filter((text) => text !== "") : args.map((word) => word.text)
+      : [];
+    const wrapped = wrappedText.map(commandName);
+    const called = [head.text, ...wrapped];
+    if (called.some((word) => REDEFINERS.has(word))) tainted = true;
+    if (name === "cd" && args.length === 1 && LITERAL_RE.test(args[0].raw)) cds.push(args[0].text);
+    if (part !== leadCd && (called.some((word) => OTHER_BUILTINS.has(word)) || (head.raw !== "[" && /[$`*?{[~]/.test(head.raw)))) folderKnown = false;
+
+    if (SEARCH_WRAPPERS.has(name)) {
+      const found = wrapped.findIndex((word, i) => GREP_NAMES.has(word) || word === "rg" || (word === "git" && wrapped.slice(i).includes("grep")));
+      if (found === -1) others = true;
+      else {
+        searchParts.add(part);
+        searches.push({ tool: wrapped[found] === "rg" ? "rg" : wrapped[found] === "git" ? "git-grep" : "grep", plain: false, prints: "lines", roots: [], silent: false });
+        if (!wrappedText.slice(0, found).every((text) => /^(?:-.*|\d.*|.*=.*)$/s.test(text))) others = true;
+      }
+      continue;
+    }
+
+    let tool: ShellSearch["tool"] | undefined;
+    let toolArgs = args;
+    let gitPlain = true;
+    if (GREP_NAMES.has(name)) {
+      const taint = `${env.GREP_OPTIONS ?? ""} ${command.includes("GREP_OPTIONS") ? "-r" : ""}`;
+      if (isRecursive(name, args.map((word) => word.text), taint)) tool = "grep";
+    } else if (name === "rg") tool = "rg";
+    else if (name === "git") {
+      let sub = 0;
+      for (; sub < args.length && args[sub].text.startsWith("-"); sub++) {
+        if (args[sub].text !== "--no-pager" && args[sub].text !== "-P") gitPlain = false;
+        if (GIT_VALUE_OPTIONS.has(args[sub].text)) sub++;
+      }
+      if (args[sub]?.text === "grep") {
+        tool = "git-grep";
+        toolArgs = args.slice(sub + 1);
+      }
+    }
+    const options = tool === undefined ? undefined : readOptions(toolArgs, OPTIONS[tool]);
+    if (tool === "rg" && part.piped && options?.known && options.operands.length === 0 && !options.seen.has("files")) tool = undefined;
+    if (tool === undefined || options === undefined) {
+      const textStage = TEXT_STAGES.has(name) && line.slice(0, stage).some((before) => searchParts.has(before));
+      if (part !== leadCd && !textStage && !PLAIN_BUILTINS.has(head.text)) others = true;
+      continue;
+    }
+
+    searchParts.add(part);
+    const stages = line.slice(stage);
+    const { operands, seen } = options;
+    const plain =
+      options.known && gitPlain && TRUSTED_NAME_RE.test(head.raw) && name !== "rgrep" &&
+      part.words.slice(0, at).every((word) => KEYWORDS.has(word.raw) || /^(?:LC_ALL|LANG)=[\w.@-]*$/.test(word.raw)) &&
+      (tool !== "git-grep" || operands.length === 0 || (options.behindDash !== -1 && options.behindDash <= 0)) &&
+      stages.slice(1).every((next, i) => stageKind(next) === "text" || (stageKind(next) === "wc" && i === stages.length - 2)) &&
+      !["|", "|&"].includes(stages[stages.length - 1].after) && // a group reads the pipe
+      line.every((next) => next.words.every((word) => !/[$`]|[<>]\(/.test(word.raw) && !DEVICE_RE.test(word.text))) &&
+      stages.every((next) =>
+        next.redirects.every((r) => PLAIN_REDIRECTS.has(r)) &&
+        env[commandName(next.words[commandAt(next)].text) === "rg" ? "RIPGREP_CONFIG_PATH" : "GREP_OPTIONS"] === undefined);
+    const quiet = ["q", "quiet", "silent"].some((option) => seen.has(option));
+    const { prints, hidden } = pipelinePrints(stages, quiet);
+    const ignoresOff = tool === "rg" && ["u", "unrestricted", "no-ignore", "no-ignore-messages"].some((option) => seen.has(option));
+    searches.push({ tool, plain, prints, roots: operands.map((word) => word.raw), silent: tool === "grep" || hidden || ignoresOff });
+  }
+  if (tainted) for (const search of searches) search.plain = false;
+  return {
+    searches,
+    cd: folderKnown ? (leadCd ? [leadCd.words[1].text] : []) : null,
+    cds,
+    words: parts.flatMap((part) => part.words.map((word) => word.text)),
+    writesFile,
+    others,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Project searches in bash: what may stay raw
+// ---------------------------------------------------------------------------
+
+/**
+ * What happens to a bash result. recheck: roots of a raw plan that depends on
+ * what the search reaches; bases: folders that printed paths are read from;
+ * roots: literal roots, where proof files may lie.
+ */
+export type SearchPlan =
+  | { kind: "none" }
+  | { kind: "raw" | "judge" | "hide-all"; recheck: string[]; bases: string[]; roots: string[]; words: string[]; writesFile: boolean; others: boolean };
+type ActivePlan = Exclude<SearchPlan, { kind: "none" }>;
+
+/** Entries a reach walk looks at before it counts as reaching. */
+export const SEARCH_WALK_LIMIT = 20_000;
+const SEARCH_WORD_RE = /(?:^|[^A-Za-z0-9])(?:[a-z]*grep|rg)(?![A-Za-z0-9])/i;
+
+/** A shell path as an absolute path (Git Bash drive paths on win32). Pure. */
+function shellAbs(config: Config, base: string, input: string): string {
+  return pathApi(config.platform).resolve(base, config.platform === "win32" ? normalizeWindowsShellPath(input) : input);
+}
+
+/** True when abs equals root or lies in it, as text. Pure. */
+function isInside(config: Config, root: string, abs: string): boolean {
+  const { platform } = config;
+  return relativeInside(normalizeForPlatform(root, platform), normalizeForPlatform(abs, platform), caseInsensitive(platform)) !== null;
+}
+
+/**
+ * True when a search of these folders or files can read an excluded file, or
+ * when that is not known (missing or unreadable root, a parent of the project,
+ * too many entries). Every entry is judged by its lexical and its real path;
+ * linked folders are followed. `.git` is skipped.
+ */
+export function reachesExcluded(rules: readonly Rule[], config: Config, roots: readonly string[], limit: number = SEARCH_WALK_LIMIT): boolean {
+  const ci = caseInsensitive(config.platform);
+  const api = pathApi(config.platform);
+  const realRoot = nativeRealpath(config.root) ?? config.root;
+  type Folder = { abs: string; real: string; rels: string[]; up: Folder | null };
+  const queue: Folder[] = [];
+  let seen = 0;
+  /** True = reaches. Queues a folder. `up` is the folder that holds a link. */
+  const enter = (abs: string, up: Folder | null): boolean => {
+    const real = nativeRealpath(abs);
+    const stat = real === null ? undefined : fs.statSync(abs, { throwIfNoEntry: false });
+    if (real === null || stat === undefined) return up === null; // a broken link shows nothing
+    const isDir = stat.isDirectory();
+    if (isExcludedAbs(rules, config, abs, isDir).excluded) return true;
+    if (!isDir) return false;
+    if (isInside(config, abs, config.root) || isInside(config, real, realRoot)) {
+      if (abs !== config.root && real !== realRoot) return true; // a parent of the project
+    }
+    for (let folder = up; folder !== null; folder = folder.up) if (folder.real === real) return false;
+    queue.push({ abs, real, rels: pathsFromAbs(config, abs), up });
+    return false;
+  };
+  if (roots.some((root) => enter(root, null))) return true;
+  for (let next = 0; next < queue.length; next++) {
+    const folder = queue[next];
+    let entries: fs.Dirent[];
+    try {
+      entries = fs.readdirSync(folder.abs, { withFileTypes: true });
+    } catch {
+      return true;
+    }
+    for (const entry of entries) {
+      if (++seen > limit) return true;
+      const abs = api.join(folder.abs, entry.name);
+      if (entry.isSymbolicLink()) {
+        if (enter(abs, folder)) return true;
+        continue;
+      }
+      const isDir = entry.isDirectory();
+      const rels = folder.rels.map((rel) => `${rel === "" ? "" : `${rel}/`}${entry.name}`.normalize("NFC"));
+      // The parents are known to be allowed, so the entry itself decides.
+      if (rels.some((rel) => lastMatch(rules, rel, isDir, ci).excluded)) return true;
+      if (!isDir || entry.name === ".git") continue;
+      if (rels.length === 0) {
+        if (enter(abs, folder)) return true;
+      } else queue.push({ abs, real: api.join(folder.real, entry.name), rels, up: folder });
+    }
+  }
+  return false;
+}
+
+/**
+ * The plan for a bash command: "raw" only when every condition is known, see
+ * the header. Never throws: an error gives "hide-all" when the command holds a
+ * search word, else "none".
+ */
+export function planShellSearch(command: string, rules: readonly Rule[], config: Config, cwd: string, commandPrefix = ""): SearchPlan {
+  try {
+    if (rules.length === 0) return { kind: "none" };
+    const { searches, cd, cds, words, writesFile, others } = findSearches(command, config.env);
+    if (searches.length === 0) return { kind: "none" };
+    const bases = new Set([cwd, config.root]);
+    for (const target of cds) {
+      for (const base of [...bases].slice(0, 16)) {
+        const abs = shellAbs(config, base, target);
+        if (!DEVICE_RE.test(abs) && isDirectory(abs)) bases.add(abs);
+      }
+    }
+    const literals = searches.flatMap((search) => search.roots).filter((root) => LITERAL_RE.test(root) && !/^\/\//.test(root));
+    const roots = [...new Set(literals.flatMap((root) => [...bases].map((base) => shellAbs(config, base, root))))];
+
+    let folder: string | null = cd === null ? null : cd.reduce((base, target) => shellAbs(config, base, target), cwd);
+    if (folder !== null && cd !== null && cd.length > 0) {
+      try {
+        fs.accessSync(folder, fs.constants.R_OK | fs.constants.X_OK);
+        if (!isDirectory(folder) || DEVICE_RE.test(folder)) folder = null;
+      } catch {
+        folder = null;
+      }
+    }
+    /** Absolute path of a root, or null when it is not a plain literal that exists. */
+    const literalRoot = (root: string): string | null => {
+      if (folder === null || !LITERAL_RE.test(root) || /^\/\//.test(root)) return null;
+      const abs = shellAbs(config, folder, root);
+      if (DEVICE_RE.test(abs) || !exists(abs)) return null;
+      // Behind a link, ".." is another folder for the tool than for this text.
+      const asTool = root.startsWith("/") ? root : `${folder}/${root}`;
+      return config.platform === "win32" || nativeRealpath(asTool) === nativeRealpath(abs) ? abs : null;
+    };
+    const recheck: string[] = [];
+    const isRaw = (search: ShellSearch): boolean => {
+      if (!search.plain) return false;
+      if (search.prints !== "lines" && search.silent) return true;
+      if (search.tool === "git-grep" || folder === null) return false;
+      const own = search.roots.length === 0 ? [folder] : search.roots.map(literalRoot);
+      if (own.includes(null)) return false;
+      recheck.push(...(own as string[]));
+      return true;
+    };
+    const known = commandPrefix === "" && searches.every(isRaw);
+    // A copy that the command itself makes of an excluded file has an allowed name.
+    const raw = known && !(writesFile && recheck.length > 0) && !reachesExcluded(rules, config, recheck);
+    return { kind: raw ? "raw" : "judge", recheck: raw ? recheck : [], bases: [...bases], roots, words, writesFile, others };
+  } catch {
+    if (!SEARCH_WORD_RE.test(command)) return { kind: "none" };
+    return { kind: "hide-all", recheck: [], bases: [], roots: [], words: [], writesFile: true, others: true };
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Project searches in bash: judging a result line by line
+// ---------------------------------------------------------------------------
+
+const LINE_CHARS = 4_096;
+const LINE_CANDIDATES = 64;
+const DISK_CHECKS = 100_000;
+const PROOF_FILE_BYTES = 5 * 1024 * 1024;
+const PROOF_TOTAL_BYTES = 64 * 1024 * 1024;
+const PROOF_SEARCH_CHARS = 200_000_000;
+/** File times can be a little older than the clock that started the command. */
+const TIME_TOLERANCE_MS = 50;
+// Pi's own last lines (dist/core/tools/bash.js), exact.
+const STATUS_RE =
+  /^(?:Command exited with code \d{1,3}|Command aborted|Command terminated without an exit code|Command timed out after \d{1,9}(?:\.\d{1,3})? seconds(?:\. The shell exited with code \d{1,3} after \d{1,9}(?:\.\d{1,3})? seconds, but background processes it started kept writing output until the timeout\.)?)$/;
+const CUT_RE =
+  /^(\[Showing (?:lines \d{1,9}-\d{1,9} of \d{1,9}(?: \(\d{1,6}(?:\.\d)?[KM]?B limit\))?|last \d{1,9}(?:\.\d)?[KM]?B of line \d{1,9} \(line is \d{1,9}(?:\.\d)?[KM]?B\)))\. Full output: [^\n]*\]$/;
+const TOOL_MESSAGE_RE =
+  /^(?:[ef]?grep|rg): (?:(.+): IO error for operation on )?(.+): (?:Permission denied|No such file or directory|Is a directory)(?: \(os error \d{1,3}\))?$/;
+const UNPROVEN_HINT =
+  "they could not be matched to an allowed file. Use the grep tool, or run the search on its own with file names, " +
+  "for example: grep -rnH PATTERN FOLDER; run other commands separately";
+const OTHERS_NOTICE =
+  "[This call also ran another command. Its output and its result are not shown, and the exit code may not be its own. " +
+  "Do not report its result from this call. A check, such as tests or lint, can be run again on its own. " +
+  "A command that changes something must not be repeated before you know whether it ran]";
+
+type Found = { abs: string; file: boolean; own: boolean; excluded: boolean; size: number };
+type Proof = { content: string; lines: string[]; whole?: Set<string> };
+
+/** Proof of printed lines for one result: which files they name, and whether their text stands there. */
+class Proofs {
+  private found = new Map<string, Found[]>();
+  private verdicts = new Map<string, boolean>();
+  private proofs = new Map<string, Proof | null>();
+  private disk = DISK_CHECKS;
+  private bytes = PROOF_TOTAL_BYTES;
+  private chars = PROOF_SEARCH_CHARS;
+  private zones: string[];
+  private plan: ActivePlan;
+  private rules: readonly Rule[];
+  private config: Config;
+  private startedAt: number;
+
+  constructor(plan: ActivePlan, rules: readonly Rule[], config: Config, startedAt: number) {
+    this.plan = plan;
+    this.rules = rules;
+    this.config = config;
+    this.startedAt = startedAt;
+    this.zones = [config.root, nativeRealpath(config.root) ?? config.root, ...plan.roots];
+  }
+
+  /** What a printed path names, in every base folder. Only project files and literal roots are looked up. */
+  look(printed: string): Found[] {
+    // Once the disk budget is spent no line can be proven, so skip the work.
+    if (this.disk <= 0 || printed === "" || printed.length > LINE_CHARS || /^(?:\/\/|\\)|\0/.test(printed)) return [];
+    // ".." may only lead: "x/../a" would show "x" without a check.
+    const steps = printed.split(/[\\/]+/);
+    const first = steps.findIndex((step) => !["", ".", ".."].includes(step));
+    if (first !== -1 && steps.lastIndexOf("..") > first) return [];
+    const known = this.found.get(printed);
+    if (known) return known;
+    const out: Found[] = [];
+    for (const abs of new Set(this.plan.bases.map((base) => shellAbs(this.config, base, printed)))) {
+      if (DEVICE_RE.test(abs) || !this.zones.some((zone) => isInside(this.config, zone, abs))) continue;
+      if (this.disk-- <= 0) return [];
+      let stat: fs.Stats | undefined;
+      try {
+        stat = fs.statSync(abs, { throwIfNoEntry: false });
+      } catch {
+        stat = undefined;
+      }
+      if (stat === undefined) continue;
+      let excluded = this.verdicts.get(abs);
+      if (excluded === undefined) {
+        excluded = isExcludedAbs(this.rules, this.config, abs, stat.isDirectory()).excluded;
+        this.verdicts.set(abs, excluded);
+      }
+      const own = this.plan.writesFile && Math.max(stat.mtimeMs, stat.ctimeMs) >= this.startedAt - TIME_TOLERANCE_MS;
+      out.push({ abs, file: stat.isFile(), own, excluded, size: stat.size });
+    }
+    this.found.set(printed, out);
+    return out;
+  }
+
+  private proof(file: Found): Proof | null {
+    let proof = this.proofs.get(file.abs);
+    if (proof !== undefined) return proof;
+    proof = null;
+    if (file.size <= PROOF_FILE_BYTES && file.size <= this.bytes) {
+      this.bytes -= file.size;
+      try {
+        const content = fs.readFileSync(file.abs, "utf8");
+        const lines = content.split("\n").map((line) => line.replace(/\r$/, ""));
+        if (lines.at(-1) === "") lines.pop();
+        proof = { content, lines };
+      } catch {
+        // Unreadable or gone: no proof.
+      }
+    }
+    this.proofs.set(file.abs, proof);
+    return proof;
+  }
+
+  /** True when the text behind "path:" or "path-" stands in the file, as it is or behind a line number and a column. */
+  stands(file: Found, text: string): boolean {
+    const proof = this.proof(file);
+    if (proof === null) return false;
+    const rest = text.replace(/\r$/, "");
+    if (/^(?:0|[1-9]\d{0,8})$/.test(rest) && Number(rest) <= proof.lines.length) return true;
+    const numbered = /^([1-9]\d{0,8})[:-](.*)$/s.exec(rest);
+    const line = numbered === null ? undefined : proof.lines[Number(numbered[1]) - 1];
+    if (numbered !== null && line !== undefined) {
+      if (line.includes(numbered[2])) return true;
+      const column = /^([1-9]\d{0,8}):(.*)$/s.exec(numbered[2]);
+      if (column !== null && Number(column[1]) <= Buffer.byteLength(line) + 1 && line.includes(column[2])) return true;
+    }
+    proof.whole ??= new Set(proof.lines);
+    if (proof.whole.has(rest)) return true;
+    this.chars -= proof.content.length;
+    return this.chars >= 0 && proof.content.includes(rest);
+  }
+
+  /** "kept", "excluded" (the line names an excluded file) or "unproven". */
+  judge(line: string): "kept" | "excluded" | "unproven" {
+    if (this.plan.kind === "hide-all") return line === "" ? "kept" : "unproven";
+    if (line === "" || line === "--") return "kept";
+    let excluded = false;
+    const allowed = (printed: string, anyKind = false): Found | undefined => {
+      const found = this.look(printed).filter((file) => anyKind || file.file);
+      if (found.some((file) => file.excluded)) excluded = true;
+      return found.find((file) => !file.excluded && !file.own);
+    };
+    const binary = /^Binary file (.+) matches$/.exec(line);
+    if (binary !== null && allowed(binary[1])) return "kept";
+    const message = TOOL_MESSAGE_RE.exec(line);
+    if (message !== null && (message[1] === undefined || message[1] === message[2])) {
+      if (this.plan.words.includes(message[2]) || (allowed(message[2], true) && !excluded)) return "kept";
+    }
+    if (allowed(line)) return "kept";
+    let candidates = 0;
+    const separator = /[:-]/g;
+    for (let m = separator.exec(line); m !== null && m.index < LINE_CHARS; m = separator.exec(line)) {
+      if (m.index === 0 || (m.index === 1 && this.config.platform === "win32" && /^[A-Za-z]:/.test(line))) continue;
+      if (++candidates > LINE_CANDIDATES) break;
+      for (const file of this.look(line.slice(0, m.index))) {
+        if (!file.file) continue;
+        if (file.excluded) excluded = true;
+        else if (!file.own && this.stands(file, line.slice(m.index + 1))) return "kept";
+      }
+    }
+    return excluded ? "excluded" : "unproven";
+  }
+}
+
+/**
+ * Shows only what is proven harmless: names of allowed files, numbers bounded
+ * by them, text that stands in the allowed file it is printed for, and fixed
+ * wording. Everything else is hidden and counted. Pi's status lines at the end
+ * stay; the path of Pi's full-output file is removed.
+ */
+export function judgeSearchText(
+  text: string,
+  plan: SearchPlan,
+  rules: readonly Rule[],
+  config: Config,
+  startedAt: number,
+  proofs?: Proofs,
+): { text: string; excluded: number; unproven: number } {
+  if (plan.kind === "none") return { text, excluded: 0, unproven: 0 };
+  const judge = proofs ?? new Proofs(plan, rules, config, startedAt);
+  let body = text;
+  let tail = "";
+  const status: string[] = [];
+  while (status.length < 2) {
+    const at = body.lastIndexOf("\n\n");
+    const last = at === -1 ? body : body.slice(at + 2);
+    const cut = CUT_RE.exec(last);
+    if (cut === null && !STATUS_RE.test(last)) break;
+    status.unshift(cut === null ? last : `${cut[1]}]`);
+    tail = `${at === -1 ? "" : "\n\n"}${status[0]}${tail}`;
+    body = at === -1 ? "" : body.slice(0, at);
+  }
+  let excluded = 0;
+  let unproven = 0;
+  const kept: string[] = [];
+  for (const raw of body === "(no output)" ? [] : body.split("\n")) {
+    const line = raw.replace(/\x1b\[[0-9;]*[mK]/g, "");
+    const verdict = judge.judge(line);
+    if (verdict === "kept") kept.push(line);
+    else if (verdict === "excluded") excluded++;
+    else unproven++;
+  }
+  if (excluded + unproven === 0) return { text: `${kept.length === 0 ? body : kept.join("\n")}${tail}`, excluded, unproven };
+  const blocks = [
+    kept.join("\n").replace(/\n+$/, ""),
+    excluded > 0 ? `[${excluded} lines hidden by ${IGNORE_FILE}]` : "",
+    unproven > 0 ? `[${unproven} lines hidden: ${UNPROVEN_HINT}]` : "",
+    plan.others ? OTHERS_NOTICE : "",
+    ...status,
+  ];
+  return { text: blocks.filter((block) => block !== "").join("\n\n"), excluded, unproven };
+}
+
+/**
+ * Judges every text of a bash result: content, details.truncation.content and
+ * structuredContent.output, and removes the path of Pi's full-output file.
+ * undefined = nothing to change.
+ */
+export function judgeSearchResult(
+  event: ToolResultEvent,
+  plan: SearchPlan,
+  rules: readonly Rule[],
+  config: Config,
+  startedAt: number,
+): { content: unknown; details?: unknown; structuredContent?: unknown } | undefined {
+  if (plan.kind === "none") return undefined;
+  const proofs = new Proofs(plan, rules, config, startedAt);
+  let changed = false;
+  const judged = (text: string): string => {
+    const result = judgeSearchText(text, plan, rules, config, startedAt, proofs).text;
+    if (result !== text) changed = true;
+    return result;
+  };
+  /** A copy without the full-output path; undefined stays undefined. */
+  const without = (value: unknown, key: string): Record<string, unknown> | undefined => {
+    if (value === null || typeof value !== "object") return undefined;
+    const { [key]: removed, ...rest } = value as Record<string, unknown>;
+    if (removed !== undefined) changed = true;
+    return rest;
+  };
+  const content = (event.content ?? []).map((block) =>
+    block.type === "text" && typeof block.text === "string" ? { ...block, text: judged(block.text) } : block);
+  const details = without(event.details, "fullOutputPath");
+  const truncation = details?.truncation as { content?: unknown } | undefined;
+  if (details && typeof truncation?.content === "string") details.truncation = { ...truncation, content: judged(truncation.content) };
+  const structuredContent = without(event.structuredContent, "full_output_path");
+  if (typeof structuredContent?.output === "string") structuredContent.output = judged(structuredContent.output);
+  if (!changed) return undefined;
+  return { content, ...(details ? { details } : {}), ...(structuredContent ? { structuredContent } : {}) };
+}
+
+/** The result shown when the filter itself failed: notices only. */
+function withheldResult(others: boolean): { content: unknown; details: unknown } {
+  const text = [`[All lines hidden: ${UNPROVEN_HINT}]`, others ? OTHERS_NOTICE : ""].filter((block) => block !== "").join("\n\n");
+  return { content: [{ type: "text", text }], details: {} };
 }
 
 // ---------------------------------------------------------------------------
@@ -1079,9 +2075,41 @@ function notify(ctx: ExtensionContext | undefined, message: string): void {
   if (ctx?.hasUI) ctx.ui.notify(message, "warning");
 }
 
+/** Stored plans of bash calls; the newest are kept. */
+const STORED_PLANS = 1_000;
+type StoredPlan = { plan: SearchPlan; rules: readonly Rule[]; startedAt: number };
+
 /** Wires the handlers. Separate from the default export so tests can pass a config. */
 export function register(pi: ExtensionAPI, config: Config): void {
   const warnMode = (): boolean => (config.env[MODE_ENV] ?? "").trim().toLowerCase() === "warn";
+  const plans = new Map<string, StoredPlan>();
+
+  /** Pi's shellCommandPrefix; "unknown" when it cannot be read, so that no result stays raw. */
+  const commandPrefix = (): string => {
+    try {
+      const prefix = (pi.getSettings() as { shellCommandPrefix?: unknown }).shellCommandPrefix;
+      return prefix === undefined || prefix === "" ? "" : "set";
+    } catch {
+      return "unknown";
+    }
+  };
+
+  pi.on("session_start", (event: { reason: string }, ctx: ExtensionContext) => {
+    try {
+      const active = pi.getActiveTools();
+      const add = searchToolsToAdd({
+        reason: event.reason,
+        hasMessages: ctx.sessionManager.getBranch().some((entry) => /message|compaction|summary/.test(entry.type)),
+        settings: pi.getSettings(),
+        argv: config.argv ?? ["--tools"], // unknown command line: leave the tools alone
+        active,
+        hasRules: loadRules(config.root).length > 0,
+      });
+      if (add.length > 0) pi.setActiveTools([...active, ...add]);
+    } catch {
+      // The tools stay as they are.
+    }
+  });
 
   pi.on("tool_call", (event: ToolEvent, ctx: ExtensionContext) => {
     const input = event.input ?? {};
@@ -1112,39 +2140,70 @@ export function register(pi: ExtensionAPI, config: Config): void {
     }
     if ((tool === "bash" || tool === "powershell") && typeof input.command === "string") {
       const m = findShellRead(tool, input.command, rules, config, cwd);
-      if (!m.excluded) return undefined;
-      const reason = `Shell read blocked: ${blockReason(m.path ?? "", m.rule ?? "")}`;
-      if (warnMode()) {
+      if (m.excluded) {
+        const reason = `Shell read blocked: ${blockReason(m.path ?? "", m.rule ?? "")}`;
+        if (!warnMode()) return { block: true, reason };
         notify(ctx, `Agent Collections file exclusions (warn mode, not blocked): ${reason}`);
-        return undefined;
       }
-      return { block: true, reason };
+      if (tool === "bash" && event.toolCallId !== undefined) {
+        const plan = planShellSearch(input.command, rules, config, cwd, commandPrefix());
+        plans.set(event.toolCallId, { plan, rules, startedAt: Date.now() });
+        if (plans.size > STORED_PLANS) plans.delete(plans.keys().next().value as string);
+      }
     }
     return undefined;
   });
 
+  /** A bash result: judged with the plan of its call. */
+  const bashResult = (event: ToolResultEvent, cwd: string): object | undefined => {
+    const command = event.input?.command;
+    if (typeof command !== "string") return undefined;
+    const id = event.toolCallId ?? "";
+    let stored = plans.get(id);
+    plans.delete(id);
+    if (stored === undefined) {
+      const rules = loadRules(config.root);
+      stored = { plan: planShellSearch(command, rules, config, cwd, "unknown"), rules, startedAt: 0 };
+    }
+    const { plan, rules, startedAt } = stored;
+    if (plan.kind === "none") return undefined;
+    try {
+      if (plan.kind !== "raw") return judgeSearchResult(event, plan, rules, config, startedAt);
+      // Raw by reach: the command may have made excluded files.
+      if (plan.recheck.length === 0 || !reachesExcluded(rules, config, plan.recheck)) return undefined;
+      return judgeSearchResult(event, { ...plan, kind: "judge" }, rules, config, startedAt);
+    } catch {
+      return withheldResult(plan.others);
+    }
+  };
+
   pi.on("tool_result", (event: ToolResultEvent, ctx: ExtensionContext) => {
     const tool = event.toolName;
+    const cwd = ctx?.cwd ?? config.root;
+    if (tool === "bash") return bashResult(event, cwd) as never;
     if (tool !== "grep" && tool !== "find" && tool !== "ls") return undefined;
     if (event.isError || !Array.isArray(event.content)) return undefined;
     const rules = loadRules(config.root);
     if (rules.length === 0) return undefined;
-    const cwd = ctx?.cwd ?? config.root;
-    let hidden = 0;
-    const content = event.content.map((block) => {
-      if (block.type !== "text" || typeof block.text !== "string") return block;
-      const filtered = filterResult(tool, block.text, rules, config, cwd, event.input);
-      hidden += filtered.hidden;
-      return filtered.hidden > 0 ? { ...block, text: filtered.text } : block;
-    });
-    if (hidden === 0) return undefined;
-    const result: { content: typeof content; details?: unknown } = { content };
-    const details = event.details as { truncation?: { content?: unknown } } | undefined;
-    if (details && typeof details === "object" && typeof details.truncation?.content === "string") {
-      const truncationText = filterResult(tool, details.truncation.content, rules, config, cwd, event.input).text;
-      result.details = { ...details, truncation: { ...details.truncation, content: truncationText } };
+    try {
+      let hidden = 0;
+      const content = event.content.map((block) => {
+        if (block.type !== "text" || typeof block.text !== "string") return block;
+        const filtered = filterResult(tool, block.text, rules, config, cwd, event.input);
+        hidden += filtered.hidden;
+        return filtered.hidden > 0 ? { ...block, text: filtered.text } : block;
+      });
+      if (hidden === 0) return undefined;
+      const result: { content: typeof content; details?: unknown } = { content };
+      const details = event.details as { truncation?: { content?: unknown } } | undefined;
+      if (details && typeof details === "object" && typeof details.truncation?.content === "string") {
+        const truncationText = filterResult(tool, details.truncation.content, rules, config, cwd, event.input).text;
+        result.details = { ...details, truncation: { ...details.truncation, content: truncationText } };
+      }
+      return result as never;
+    } catch {
+      return { content: [{ type: "text", text: `[Result withheld: it could not be checked against ${IGNORE_FILE}]` }], details: {} } as never;
     }
-    return result as never;
   });
 }
 
@@ -1155,5 +2214,6 @@ export default function eversisFileExclusions(pi: ExtensionAPI): void {
     home: os.homedir(),
     platform: process.platform,
     env: process.env,
+    argv: process.argv,
   });
 }

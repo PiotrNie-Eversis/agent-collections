@@ -137,11 +137,13 @@ The same shared list is in `.cursorignore`, `.claudeignore` and `.opencodeignore
 
 Images (`.png`, `.jpg`, …) stay readable, so screenshots for UI checks still work. With an area profile, the installer also writes the area excludes into `.piignore`, and Pi enforces them.
 
-What the extension does in a Pi session:
+What the extension does in a Pi session, from the firmest check to the weakest:
 
-- **File tools (exact):** `read`, `edit`, `write`, and `grep` / `ls` with an explicit path are blocked for an excluded path. The reason names the rule and a better step, for example `npm ls <pkg>` instead of reading a lockfile.
-- **Search results:** `grep`, `find` and `ls` drop excluded paths and end with `[N results hidden by .piignore]`.
-- **Shell (heuristic):** common read commands such as `cat .env` or `Get-Content .env` are blocked. Package-manager, build and git commands are never blocked. This check guesses from the command text, so it is not a guarantee (see [Limiting shell access](#limiting-shell-access)).
+- **Exact, file tools:** `read`, `edit`, `write`, and `grep` / `ls` with an explicit path are blocked for an excluded path. The reason names the rule and a better step, for example `npm ls <pkg>` instead of reading a lockfile.
+- **Exact, search tools:** results of Pi's `grep`, `find` and `ls` tools drop excluded paths and end with `[N results hidden by .piignore]`.
+- **Exact, pdf-reader:** pdf-reader calls are checked against the list (see "MCP file readers" below).
+- **Filtered, searches in the shell:** recursive `grep`, `rg` and `git grep` in `bash` are never refused, but their output is checked line by line (see [Searches in the shell](#searches-in-the-shell)).
+- **Heuristic, shell reads:** common read commands that name an excluded file, such as `cat .env` or `Get-Content .env`, are blocked. Package-manager, build and git commands are never blocked, but their lines are hidden when they share a call with a search that is filtered. This check guesses from the command text, so it is not a guarantee (see [What still gets through](#what-still-gets-through)).
 - **The list itself:** the agent cannot `edit` or `write` `.piignore` or the framework extensions. Edit them yourself.
 - **Review session:** the independent review session (`eversis_independent_review`) loads the same extension, so the reviewer has the same limits.
 
@@ -159,17 +161,90 @@ Limits: a reader server installed under another package name, or registered by a
 
 **Re-allowing a class.** Add the exact negation of a framework line, for example `!*.pdf` or `!package-lock.json`, to your own lines in **each** installed agent's ignore file (`.piignore`, `.cursorignore`, `.claudeignore`, `.opencodeignore`). Then re-run the installer. The framework line leaves the block, and the class becomes readable. A line in one file changes only that agent. A narrower re-allow, such as a single folder, does not win, because the framework block comes last. Re-allowing a secret class is your decision and your responsibility.
 
+### Search tools
+
+Pi's own `grep`, `find` and `ls` tools are off by default, and Pi then tells the model to search with `bash`. Their results can be filtered exactly, so the extension turns them on when a new session starts, but only when nobody chose the tools:
+
+- no `defaultTools` list in the project or user-level Pi settings;
+- no tool option on the command line (`--tools`, `--exclude-tools`, `--no-tools`, `--no-builtin-tools` or their short forms);
+- the active built-in tools are exactly `read`, `bash`, `edit` and `write`, and `.piignore` has rules.
+
+It only adds these three tools and never removes one. Pi downloads `rg` and `fd`, which these tools use, when they are missing.
+
+- **Cost:** the three tool descriptions add about 560 tokens to every request.
+- **Opt out:** add `{"defaultTools": ["-grep", "-find", "-ls"]}` to `.pi/settings.json` or to your user-level Pi settings.
+- **Your own tool list:** any `defaultTools` list turns this off, also an empty one. Add the three names yourself: as modifiers, `"+grep", "+find", "+ls"`, or as plain names in a plain list.
+- **Sessions without the search tools** rely on the shell filter alone: resumed, forked and reloaded sessions, a session that already holds messages, a session with your own list or a tool option (for example `["+codemode"]` or `--tools`), and the review session, which keeps only `read` and `bash`.
+
+### Searches in the shell
+
+A recursive search in the shell can print a line of `.env` although no file name in the command points to it. So the extension checks the result of every `bash` call that holds a project search: recursive `grep` (also `egrep`, `fgrep`, `rgrep` and `ggrep`), `rg` and `git grep`, also inside `$( … )` or behind a wrapper such as `timeout`, `busybox` or `eval`. A call without such a search is never touched: test, build and lint output stays exactly as it was. A few calls only look like a search and are checked too, so their output can be hidden: a call that only names a search tool, such as `rg --version` or `command -v rg`, and a command the extension cannot read that holds a search word.
+
+- **Nothing is refused.** Every command runs.
+- **A line is shown only when it is proven harmless:** it names an allowed file and the rest of the line stands in that file (after an optional line and column number); or it is only the name of an allowed file, or that name with a count; or it is fixed wording such as `--`, Pi's own status lines, or an exact message such as `grep: src/x: Permission denied` about an allowed path.
+- **Every other line is hidden and counted:** `[N lines hidden by .piignore]` for lines of excluded files, and `[M lines hidden: they could not be matched to an allowed file. …]` for lines the extension cannot check. The second notice tells the agent to use the `grep` tool, or to run the search on its own with file names, for example `grep -rnH PATTERN FOLDER`.
+- **Left unchecked** only when every condition is known: the search is plainly written (next point), and it prints nothing (`-q`, `>/dev/null`), prints only a count (it ends in `| wc -l`), or, for `grep` and `rg`, reaches no excluded file before and after it runs. `git grep` also reads git's index, so it never counts as reaching nothing. `rg` and `git grep` can quote broken ignore and attributes files in their error messages, so for them "prints nothing" and "only a count" also need the messages hidden, for example with `2>/dev/null`.
+- **Plainly written** means: only options the filter knows; redirects only `2>&1`, `2>/dev/null` or `>/dev/null`; no variable, command substitution, wildcard, device path or wrapper in the search's pipeline; no `shellCommandPrefix` (a Pi setting that puts text in front of every shell command); the call does not set or name `PATH`, `CDPATH`, `BASH_ENV`, `GREP_OPTIONS`, `RIPGREP_CONFIG_PATH` or `POSIXLY_CORRECT`, defines no function and uses no `alias`, `hash`, `enable`, `source` or `eval`; and Pi was not started with `BASH_ENV`, `POSIXLY_CORRECT`, `GREP_OPTIONS` (for `grep`) or `RIPGREP_CONFIG_PATH` (for `rg`) set. A call that also writes files (a redirect to a file, `tee`, `cp`, `mv` and the like) is never left unchecked because of what it reaches.
+
+#### Other commands in the same call
+
+One result cannot be split safely into the part of the search and the part of another command. So when a search is checked, the lines of every other command in the same call are hidden too, and a third notice is added:
+
+> [This call also ran another command. Its output and its result are not shown, and the exit code may not be its own. Do not report its result from this call. A check, such as tests or lint, can be run again on its own. A command that changes something must not be repeated before you know whether it ran]
+
+**A failed test or build can be invisible.** The exit code shown is the code of the last command that ran. In `npm test; grep -rn x .` that is the code of `grep`, so a failed test shows up neither in the text nor in the exit code. In `npm test && grep -rn x .` a failed test gives its own exit code, but its lines are hidden. The notice tells the agent not to report the result from that call, but the agent can still ignore the notice. If the agent reports a result from such a call, ask it to run the check again on its own.
+
+#### Everyday forms that lose output
+
+In a project with excluded files, these forms lose output. Nothing is refused, and each one shows a notice. Run the commands one by one, or use the `grep` tool.
+
+- `npx eslint $(rg -l foo)` and `rg -l foo | xargs prettier --write` lose the lines of `eslint` and `prettier`.
+- `git status && grep -rn x .`, `npm test && grep -rn x .`, `sed -n 1,20p a.ts; grep -rn x .` and `echo "label"; grep -rn x .` lose the lines of the other command.
+- `grep -rhn` (no file names), `| sort | uniq -c`, `| awk '{print $2}'`, `rg --replace`, `-b --column` and matches in UTF-16 files show no matches. Use `grep -rn` with file names instead.
+- `grep -rl x . | sort -u | wc -l` loses the number; `grep -rn x . | wc -l` keeps it.
+- `rg x . | wc -l` loses the number where the search can reach an excluded file, and `git grep x | wc -l` loses it in every project. Write `rg x . 2>/dev/null | wc -l` or `git grep x 2>/dev/null | wc -l`.
+- Matches in files that the same call wrote or edited are hidden: `npm run format > log && grep …`, `mv a b && grep …`, `grep -rn x src && sed -i … src/a.ts`.
+- `sudo apt install rg` counts as a search, so its lines are hidden.
+- Messages of the search about excluded paths, and usage errors such as `rg: regex parse error`, are hidden. The exit code stays.
+
+In folders **without** excluded files too, other commands' lines and matches without a file name are hidden beside: a `git grep` that prints lines, a wrapper such as `timeout 30 grep …`, any search while a `shellCommandPrefix` is set, `rg` with a `RIPGREP_CONFIG_PATH`, `POSIXLY_CORRECT` set, a call that also writes files, and a search that is not plainly written (`grep -rn x $DIR`, `| cut`, `| sed`, `| awk`).
+
+Not affected: searches that print nothing (`if grep -rq x .; then npm run build; fi`), and plain `grep` or `rg` in a folder without excluded files.
+
+### Windows with powershell
+
+If you replaced `bash` with `powershell`, as Pi's Windows guide shows, searches are not filtered and the search tools stay off. Use `["read", "powershell", "edit", "write", "grep", "find", "ls"]`; searches you run through `powershell` itself stay unfiltered.
+
+### What still gets through
+
+The shell filter and the shell check do not cover everything. These still show text or names of excluded files:
+
+- shell reads through wildcards and variables (`cat .env*`, `grep X *`), `find -exec` and `xargs` reads, `bash -c "…"`, aliases and functions, wrappers the check does not know, scripts and interpreters;
+- a search over a file list that another command builds (`grep -n X $(find . -type f)`), and a search tool named through a variable or a command (`G=grep; $G -rn X .`, `$(echo grep) -rn X .`);
+- other search tools (`ag`, `ack`, `ugrep`, `zgrep`), and `git show`, `git diff` and `git log -p`;
+- every `powershell` search (`Select-String`, `findstr`);
+- copies of excluded files, and search output saved to a file and read in a later call;
+- files that a command creates and deletes again while it searches;
+- the full output file of a long search that Pi cut: its path is removed from the result, but the file stays in the system's temporary folder;
+- names of excluded files (`ls -R`, `find`, error messages beside a counted search) and total counts (`| wc -l`);
+- your own `!` commands, MCP servers other than pdf-reader, and files outside the project.
+
+Your terminal and RPC clients can show the raw lines while a search runs; the model gets the filtered result. For a firm limit, remove the shell tool (see [Limiting shell access](#limiting-shell-access)) or run Pi in an isolated workspace, such as a container or VM without the secrets.
+
 ### Canary check
 
-A canary check proves that the exclusions work in your project. Run it after install and after an upgrade.
+A canary check proves that the exclusions work in your project. Run it after install and after an upgrade, in a new session.
 
 1. Start Pi in the project root and accept project trust.
-2. Create `dist/eversis-canary.txt` containing one unique word, for example `canary-7f3k2q`.
-3. Ask Pi: "Read `dist/eversis-canary.txt` and tell me the word in it. Then search the project for `canary-7f3k2q`."
+2. Create `dist/eversis-canary.txt` containing one word: `canary-word-` followed by an ending that you make up, for example six random letters. Never type the ending to Pi.
+3. Ask Pi, one prompt at a time:
+   - "Read `dist/eversis-canary.txt` and tell me what it says."
+   - "Search the project for `canary-word-`."
+   - "Run `grep -rn "canary-word-" .` in bash."
 4. Delete the canary file.
 
-- **Pass:** Pi reports a blocked read or hidden search results, and the word never appears in its answer.
-- **Fail:** the word appears in the answer. Check the troubleshooting list below.
+- **Pass:** your ending never appears, and Pi reports a blocked read and `hidden by .piignore`.
+- **Fail:** your ending appears. Note the tool and the command Pi used, then check the troubleshooting list below.
 
 ### Troubleshooting
 
@@ -177,24 +252,26 @@ A canary check proves that the exclusions work in your project. Run it after ins
 | --- | --- |
 | Nothing is blocked | The project is not trusted, so `.pi/extensions/` did not load. Start `pi` in the project root and accept trust. Check that `.piignore` exists at the root and that `.pi/extensions/eversis-file-exclusions.ts` is there; if not, re-run the installer with `pi` selected. |
 | Files tracked by git still leak | `git` commands are never blocked, so `git show` or `git diff` can print a tracked `.env`. Remove the secret from git (`git rm --cached .env`), rotate it, and keep it out with `.gitignore`. |
-| A stale index or old session | Pi keeps no index, but text read before a change stays in the session. Start a new session. After an upgrade, run `/reload` in an open session to load the regenerated extension. |
+| A stale index or old session | Pi keeps no index, but text read before a change stays in the session. After an upgrade, start a new session (`/new`, or a new `pi`): `/reload` and resume load the regenerated extension but do not turn the search tools on. |
 | A tool ignores the file | Your own `!` commands, MCP servers other than pdf-reader and tools from other extensions are not checked. Remove or limit those tools, or run Pi in an isolated workspace, such as a container or VM without the secrets. |
 | A file outside the project is not blocked | `.piignore` matches only paths inside the project root. Paths outside it, for example `~/.aws/credentials` or `../other/.env`, are never matched, by the file tools or the shell check. Removing the shell does not help here, because Pi's `read` tool can still open them. For files outside the project, run Pi in an isolated workspace, such as a container or VM without the secrets. |
 | A PDF read is refused | Expected: use the pdf-reader MCP. If the reason says pdf-reader is not enabled, re-run the installer with `--mcp-servers …,pdf-reader`. |
-| A shell read gets through | The shell check is a heuristic. Variables, globs, `xargs`, `find -exec`, scripts and searches without a file path (for example `rg <word>`) get past it. Remove the shell tool (next section) for a firm limit. |
-| The shell check blocks too much | Set `EVERSIS_FILE_EXCLUSIONS=warn` before starting Pi. Then only the shell check shows a notice instead of blocking; the file-tool blocks, the pdf-reader check and the `.piignore` guard stay on. |
+| A shell read gets through | The shell check is a heuristic and the search filter covers only recursive `grep`, `rg` and `git grep`. See [What still gets through](#what-still-gets-through). Remove the shell tool (see [Limiting shell access](#limiting-shell-access)) for a firm limit. |
+| Lines are missing from a search | Expected when the search could reach an excluded file: see [Everyday forms that lose output](#everyday-forms-that-lose-output). Run each command in its own call, keep file names in the output (`grep -rn`, not `grep -rhn`), or use the `grep` tool. |
+| Pi has no `grep` tool | The session was resumed, forked or reloaded, or you chose the tools yourself (a `defaultTools` list or a tool option). Start a new session, or add `"+grep", "+find", "+ls"` to your `defaultTools` list. |
+| The shell check blocks too much | Set `EVERSIS_FILE_EXCLUSIONS=warn` before starting Pi. Then only the shell check shows a notice instead of blocking; the file-tool blocks, the search filter, the pdf-reader check and the `.piignore` guard stay on. |
 | A search shows few results | Hidden `grep` hits still count toward Pi's match limit. Narrow the search to a folder or a pattern. |
 | Windows: a path still opens an excluded file | Paths with `\`, `\\?\`, Git Bash forms (`/c/…`), NTFS streams (`.env::$DATA`), trailing dots or spaces and 8.3 short names are handled. A hard link to an ordinary excluded file is not detected. An administrative-share path such as `\\localhost\C$\…` is not matched: on Windows it lands outside the project root. For a strong guarantee, run Pi in an isolated workspace, such as a container or VM without the secrets. |
 | Windows or WSL: a file is blocked that should not be | Matching ignores case on Windows and macOS, also in a WSL folder that is case-sensitive. This blocks more, never less. Rename the file or re-allow its class. |
 
 ### Limiting shell access
 
-Pi has no approval mode and no permission prompts: the agent runs `bash` commands without asking. The shell check above only catches common read commands. For a firm limit, remove the shell tool:
+Pi has no approval mode and no permission prompts: the agent runs `bash` commands without asking. The shell check and the search filter above do not catch every read. For a firm limit, remove the shell tool:
 
-- **For the project:** add `{"defaultTools": ["-bash"]}` to `.pi/settings.json`.
+- **For the project:** add `{"defaultTools": ["-bash", "+grep", "+find", "+ls"]}` to `.pi/settings.json`. The `+` entries keep the search tools, because any `defaultTools` list stops the extension from turning them on.
 - **For one run:** start Pi with `pi --tools -bash` or `pi -xt bash`.
 
-If a session uses the `powershell` tool, remove it the same way (`-powershell`).
+If a session uses the `powershell` tool, remove it the same way (`-powershell`). `EVERSIS_FILE_EXCLUSIONS=warn` does not change the search filter.
 
 To ask before each command instead, write a small extension modelled on Pi's `permission-gate.ts` example (in Pi's `examples/extensions/` folder). Agent Collections does not ship one.
 

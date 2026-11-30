@@ -18,6 +18,9 @@
  * case records a documented limit (skip with that reason) when neither path
  * candidate lands inside the project root.
  *
+ * The search cases run real searches in Git Bash (grep, rg, git grep) and filter
+ * their output. Each one skips with a reason when its tool is missing.
+ *
  * The 8.3 and administrative-share checks start cmd.exe from this test file to
  * read the short name; the extension itself never runs a shell.
  *
@@ -45,6 +48,8 @@ const {
   isExcludedPath,
   isProtectedPath,
   register,
+  planShellSearch,
+  judgeSearchResult,
 } = await import("./assets/eversis-file-exclusions.ts");
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
@@ -171,4 +176,64 @@ test("/c/<root>/.env (Git Bash form) is blocked", { skip }, () => {
   const root = project({ ".env": "SECRET=1\n" });
   const gitBash = `/${root[0].toLowerCase()}${root.slice(2).replaceAll("\\", "/")}/.env`;
   assert.equal(excluded(root, gitBash), true, gitBash);
+});
+
+/** Git Bash from a Git for Windows folder on PATH or in its usual places; never the WSL bash of System32. */
+function findGitBash() {
+  if (!IS_WINDOWS) return null;
+  const roots = [process.env.ProgramFiles, process.env["ProgramFiles(x86)"], process.env.LOCALAPPDATA && path.join(process.env.LOCALAPPDATA, "Programs")];
+  const dirs = roots.filter(Boolean).map((dir) => path.join(dir, "Git"));
+  for (const dir of (process.env.PATH ?? "").split(path.delimiter)) {
+    if (fs.existsSync(path.join(dir, "git.exe"))) dirs.push(path.dirname(dir), path.dirname(path.dirname(dir)));
+  }
+  return dirs.map((dir) => path.join(dir, "bin", "bash.exe")).find((file) => fs.existsSync(file)) ?? null;
+}
+
+const GIT_BASH = findGitBash();
+const PI_BIN = path.join(os.homedir(), ".pi", "agent", "bin");
+
+/** Why a search case cannot run here, or false. */
+function searchSkip(tool) {
+  if (!IS_WINDOWS) return SKIP_MESSAGE;
+  if (GIT_BASH === null) return "Git Bash was not found (Git for Windows): search case skipped";
+  const probe = runBash(os.tmpdir(), tool === "git grep" ? "git --version" : `${tool} --version`);
+  return probe.status === 0 ? false : `${tool} was not found in Git Bash: search case skipped`;
+}
+
+function runBash(cwd, command) {
+  const env = { ...process.env, PATH: `${process.env.PATH ?? ""}${path.delimiter}${PI_BIN}` };
+  delete env.GREP_OPTIONS;
+  delete env.RIPGREP_CONFIG_PATH;
+  return spawnSync(GIT_BASH, ["-c", command], { cwd, env, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], timeout: 30_000 });
+}
+
+const SEARCH_CASES = [
+  { name: "grep -rn with a relative root", tool: "grep", command: () => "grep -rn X ." },
+  { name: "grep -rn with a Git Bash root", tool: "grep", command: (root) => `grep -rn X /${root[0].toLowerCase()}${root.slice(2).replaceAll("\\", "/")}` },
+  { name: "rg -n with a relative root", tool: "rg", command: () => "rg -n -uu --no-ignore-parent X ." },
+  { name: "rg -n with an absolute root", tool: "rg", command: (root) => `rg -n -uu --no-ignore-parent X ${root.replaceAll("\\", "/")}` },
+  { name: "git grep -n", tool: "git grep", command: () => "git init -q && git grep -n --untracked X" },
+];
+
+for (const { name, tool, command } of SEARCH_CASES) {
+  test(`search: ${name} hides excluded files and keeps allowed ones`, { skip: searchSkip(tool) }, () => {
+    const root = project({ ".env": "X=SECRETENV\n", "dist/c.txt": "X SECRETDIST\n", "src/a.ts": "use X ALLOWEDA\n", ".env.example": "X=ALLOWEDEXAMPLE\n" });
+    const text = command(root);
+    const plan = planShellSearch(text, loadRules(root), config(root), root);
+    assert.equal(plan.kind, "judge");
+    const run = runBash(root, text);
+    const output = `${run.stdout}${run.stderr}`;
+    assert.ok(output.includes("SECRET"), `the raw output holds the excluded lines: ${output}`);
+    const result = judgeSearchResult({ toolName: "bash", content: [{ type: "text", text: output }] }, plan, loadRules(root), config(root), Date.now());
+    const shown = result.content[0].text;
+    assert.ok(!shown.includes("SECRET"), shown);
+    assert.ok(shown.includes("ALLOWEDA") && shown.includes("ALLOWEDEXAMPLE"), shown);
+  });
+}
+
+test("search: a drive letter is never a path end", { skip }, () => {
+  const root = project({ "src/a.ts": "use X\n", C: "use X\n" });
+  const plan = { kind: "judge", recheck: [], bases: [root], roots: [], words: [], writesFile: false, others: false };
+  const result = judgeSearchResult({ toolName: "bash", content: [{ type: "text", text: "C:1:use X\nsrc/a.ts:1:use X" }] }, plan, loadRules(root), config(root), Date.now());
+  assert.ok(result.content[0].text.startsWith("src/a.ts:1:use X\n\n["), result.content[0].text);
 });
