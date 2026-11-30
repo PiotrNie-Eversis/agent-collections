@@ -21,6 +21,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.0] — 2026-11-30
+
 ### Migration
 
 - **One plan review per plan scope, approval bound to the plan revision (AC-181, AC-182, AC-183, AC-184)** — after the upgrade, Full Flow planning works differently; nothing in your plans needs a manual edit.
