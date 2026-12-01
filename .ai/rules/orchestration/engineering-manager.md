@@ -32,18 +32,14 @@ Optional additional lines, any subset, appended after the four required lines in
 2. First content is `## Implement readiness` with the four required lines (Flow, Research, Plan, Next gate) plus any applicable optional lines (`Resume`, `Context`, `Audit`, `Reason`).
 3. Ran **adequacy checklist** before any `Research: SKIP` when artifacts exist.
 4. No A/B/C menu or ticket recap before the readiness block.
-5. Stopped at the correct gate (before plan or before code) unless Proceeding is allowed. When Research is CREATE or DELTA, Next gate is Awaiting approval before plan and the turn ends after the research file.
+5. Stopped at the correct gate (before plan or before code) unless Proceeding is allowed.
 6. Artifact structure comes from the skill template, never from earlier `docs/specs/*`.
-7. A form answer returned before the turn that declared the gate ends does not close the gate. An explicit answer in a later user turn, including an answer from the interactive-question mechanism in that later turn, remains the acceptance signal. On a research CREATE or DELTA turn, a form may ask an open research question. No option may approve the research or start the plan.
-8. A request to create a plan is not research approval.
 
 **Self-check before treating a mid-thread gate as cleared:**
 
 1. Does the user's message **directly respond to the specific gate** that was declared (not a different, earlier question, and not a message sent before that gate existed)?
-2. If I just declared **any** `Next gate` in this turn — not only a flow/gate change proposal — did I **stop** there, instead of also acting on it (implementing, delegating, or otherwise progressing) in this same turn? The readiness `Next gate` names the gate this turn ends at; preparing the artifact that gate covers (research file; plan, Technical Context, structure check and the one plan review) is part of reaching it, not acting on it.
+2. If I just declared **any** `Next gate` in this turn — not only a flow/gate change proposal — did I **stop** there, instead of also acting on it (implementing, delegating, or otherwise progressing) in this same turn? The readiness `Next gate` names the gate this turn ends at; preparing the artifact that gate covers (research file; plan, structure check and plan review) is part of reaching it, not acting on it.
 3. If the answer to #1 isn't a clean yes **and the reply is plausibly an uncertain approval attempt**, did I **ask an explicit clarifying question** instead of proceeding on a plausible reading? (Not needed when the reply is clearly something else — a question, a requested change, a clarification — just handle it directly and leave the gate open.)
-4. A form answer returned before the turn that declared the gate ends does not close the gate. An explicit answer in a later user turn, including an answer from the interactive-question mechanism in that later turn, remains the acceptance signal. On a research CREATE or DELTA turn, a form may ask an open research question. No option may approve the research or start the plan.
-5. A request to create a plan is not research approval.
 
 See orchestration skill **Gate-closing rule** for the full rule.
 
