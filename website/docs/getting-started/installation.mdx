@@ -320,13 +320,25 @@ Skip this section on a first install. Expand only when your team needs vendor mo
 | **Submodule** | `--vendor submodule` | Common team default — pin a release tag; the parent repository records its commit |
 | **Copy** | `--vendor copy` | Tree under `vendor/agent-collections/` |
 
-**After a submodule install (teammates):** clone the app repo, then:
+**After a submodule install (teammates):** clone the app repo, then run these commands from the project root:
 
 ```bash
 git submodule update --init --recursive
+docker compose -f vendor/agent-collections/docker-compose.yml build eversis-collections
+bash vendor/agent-collections/scripts/setup-agent-collections.sh --doctor
 ```
 
-Framework SSOT and MCP live under `vendor/agent-collections/`. Selection remains at `.agent-collections/install-selection.json`.
+The first command checks out the framework in `vendor/agent-collections/` at the commit the project records. The MCP configuration is committed with paths relative to the project: `.cursor/mcp.json` when Cursor is among the recorded agents and `.mcp.json` when Claude Code is among them, so a clone already has it. The second command builds the `eversis-collections` image that this configuration starts; without it the image builds on the first IDE start and the MCP connection can time out. Docker must be running and Node.js 22 or newer must be on `PATH` (see [Prerequisites](./prerequisites)). The third command only reports the state of the install. Then start Cursor or Claude Code and approve the project's MCP servers.
+
+Teammates do not run the installer with `--upgrade` or `--sync`: that regenerates tracked files and is the step of the person who moves the pin (see below). The selection stays recorded in `.agent-collections/install-selection.json`.
+
+If the committed MCP configuration is missing (for example the project does not commit it), run the installer once; it writes the configuration again from the recorded selection:
+
+```bash
+bash vendor/agent-collections/scripts/setup-agent-collections.sh --upgrade --sync --non-interactive
+```
+
+After it, `git status` may show changes to `.agent-collections/install-selection.json` (a new `recordedAt` time) and blank lines added at the top of `.claudeignore` and `.cursorignore`. These changes are harmless. To discard them, run `git checkout -- .agent-collections/install-selection.json .claudeignore .cursorignore` from the project root.
 
 To move the pin to a newer release, see [Keeping a team submodule pin in sync](#keeping-a-team-submodule-pin-in-sync).
 
@@ -504,21 +516,25 @@ Then update as above.
 
 **What teammates get**
 
-After cloning, and after every pull that changes the pin, teammates run:
+After cloning, and after every pull that changes the pin, teammates run these commands from the project root (explained in [Vendor modes](#vendor-modes)):
 
 ```bash
 git submodule update --init --recursive
+docker compose -f vendor/agent-collections/docker-compose.yml build eversis-collections
+bash vendor/agent-collections/scripts/setup-agent-collections.sh --doctor
 ```
 
-It checks out the commit the project records, not the newest `master`. This is also true when `.gitmodules` has `branch = master`.
+The build takes seconds when the MCP server did not change and rebuilds the image when the new pin changed it, so teammates do not need `--build-mcp`.
 
-The pin changes only when someone commits a different one, and that can happen by accident. After a pull without this command, `git status --short` shows:
+The first command checks out the commit the project records, not the newest `master`. This is also true when `.gitmodules` has `branch = master`.
+
+The pin changes only when someone commits a different one, and that can happen by accident. After a pull without `git submodule update`, `git status --short` shows:
 
 ```text
  M vendor/agent-collections
 ```
 
-`git add -A` with a commit then puts the old pin back for everyone. If you see that line and did not update the submodule yourself, run `git submodule update --init --recursive`; do not commit it. If the old pin is already staged (`M` in the first column), use steps 1 and 2 of the recovery in the warning.
+`git add -A` with a commit then puts the old pin back for everyone. If you see that line and did not update the submodule yourself, run the commands above; do not commit the pin change. If the old pin is already staged (`M` in the first column), use steps 1 and 2 of the recovery in the warning.
 
 ### Seed existing project knowledge (optional) {#seed-existing-project-knowledge-optional}
 

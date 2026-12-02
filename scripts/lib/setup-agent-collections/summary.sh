@@ -135,7 +135,8 @@ ${legacy_marker_line}"
     echo "  ${step}. (Done) Framework is at vendor/agent-collections (mode: ${VENDOR_MODE}) — no further install action"
     step=$((step + 1))
     if [[ "${VENDOR_MODE}" == "submodule" ]]; then
-      echo "  ${step}. Teammates after clone: git submodule update --init --recursive"
+      echo "  ${step}. Teammates after clone (and after a pull that changes the pin): git submodule update --init --recursive"
+      echo "     then: docker compose -f vendor/agent-collections/docker-compose.yml build eversis-collections"
       step=$((step + 1))
     fi
     echo "  ${step}. Enable MCP eversis-collections / restart the IDE"
