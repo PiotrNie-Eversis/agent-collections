@@ -12,6 +12,13 @@ set -euo pipefail
 LIB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "${LIB_DIR}/../../.." && pwd)"
 WRAPPER_TEMPLATE="${REPO_ROOT}/templates/run-eversis-collections-mcp.sh"
+SHIM_TEMPLATE="${REPO_ROOT}/templates/mcp-bash.cmd"
+
+# The vendored Claude entry depends on the installer's platform (Windows gets
+# cmd + scripts\mcp-bash.cmd, every other OS bash -c). Pinned to linux so the
+# results do not depend on the machine running the tests; the Windows cases
+# below set win32 and reset it to linux afterwards.
+MCP_PLATFORM="linux"
 
 PASS=0
 FAIL=0
@@ -71,6 +78,55 @@ _assert_wrapper_script_copied() {
   local target="$1" label="$2"
   local copied="${target}/scripts/run-eversis-collections-mcp.sh"
   if [[ -f "$copied" ]] && cmp -s "$WRAPPER_TEMPLATE" "$copied"; then
+    _pass "$label"
+  else
+    _fail "$label"
+  fi
+}
+
+# Asserts the vendored Claude entry written for Windows: cmd /c, then cd into
+# %CLAUDE_PROJECT_DIR% (cwd when unset), the shim-not-found guard and the
+# shim call with -c and the same locator as the macOS / Linux entry ($2 is a
+# .mcp.json from a linux run). No element but the locator holds a space or a
+# quote, so the spawner never quotes them. String.fromCharCode(92) is a
+# backslash (kept out of the inline script).
+_assert_claude_windows_entry() {
+  local file="$1" linux_file="$2" label="$3"
+  if node -e '
+      const fs = require("fs");
+      const [file, linuxFile] = process.argv.slice(1);
+      const bs = String.fromCharCode(92);
+      const e = JSON.parse(fs.readFileSync(file, "utf8")).mcpServers["eversis-collections"];
+      const linux = JSON.parse(fs.readFileSync(linuxFile, "utf8")).mcpServers["eversis-collections"];
+      if (!e || !linux || linux.command !== "bash") process.exit(2);
+      if (e.command !== "cmd" || !Array.isArray(e.args) || e.args[0] !== "/c") process.exit(3);
+      const head = ["/c", "cd", "/d", "%CLAUDE_PROJECT_DIR%", "2>nul", "&", "(if", "not", "exist", "scripts" + bs + "mcp-bash.cmd", "echo"];
+      if (JSON.stringify(e.args.slice(0, head.length)) !== JSON.stringify(head)) process.exit(4);
+      const tail = ["1>&2)", "&", "scripts" + bs + "mcp-bash.cmd", "-c", linux.args[1]];
+      if (JSON.stringify(e.args.slice(-tail.length)) !== JSON.stringify(tail)) process.exit(5);
+      for (const a of e.args.slice(0, -1)) {
+        if (typeof a !== "string" || a === "" || a.includes(" ") || a.includes("\"")) process.exit(6);
+      }
+      if (e.type !== "stdio" || e.env !== undefined) process.exit(7);
+    ' "$file" "$linux_file"; then
+    _pass "$label"
+  else
+    _fail "$label (shape check exit $?)"
+  fi
+}
+
+# Asserts scripts/mcp-bash.cmd equals the template and every line ends in
+# CRLF (byte codes 13 / 10), the line ending cmd.exe expects.
+_assert_shim_copied() {
+  local target="$1" label="$2"
+  local copied="${target}/scripts/mcp-bash.cmd"
+  if [[ -f "$copied" ]] && cmp -s "$SHIM_TEMPLATE" "$copied" && node -e '
+      const b = require("fs").readFileSync(process.argv[1]);
+      if (b.length < 2 || b[b.length - 1] !== 10 || b[b.length - 2] !== 13) process.exit(1);
+      for (let i = 0; i < b.length; i++) {
+        if (b[i] === 10 && (i === 0 || b[i - 1] !== 13)) process.exit(1);
+      }
+    ' "$copied"; then
     _pass "$label"
   else
     _fail "$label"
@@ -183,6 +239,10 @@ if [[ -f "${TARGET_DIR}/scripts/unrelated.sh" ]]; then
 else
   _fail "claude+copy leaves other files in scripts/ untouched"
 fi
+# The shim is copied on every OS so the committed file is already there when
+# a Windows teammate runs Claude Code.
+_assert_shim_copied "$TARGET_DIR" \
+  "claude+copy on linux keeps the bash -c entry and still copies scripts/mcp-bash.cmd with CRLF"
 
 # Case 3b: claude + vendored (submodule) — same wrapper.
 rm -rf "${TARGET_DIR}/.cursor" "${TARGET_DIR}/.mcp.json" "${TARGET_DIR}/scripts"
@@ -550,6 +610,244 @@ PI_STAGE_FAILURE_REASON=""
 SELECTED_AGENTS="cursor"
 unset _atlassian_v2
 unset MCP_PRESERVE_EXISTING _preserve_before _preserve_log
+
+# --- Windows (installer platform win32) ---------------------------------------
+# On Windows a bare "bash" on PATH is often the WSL relay, so the vendored
+# Claude entry runs cmd, which calls the committed scripts\mcp-bash.cmd shim
+# with the unchanged locator. Every case sets MCP_PLATFORM=win32 and resets it
+# to linux afterwards.
+
+# Reference entry from a linux run: the Windows locator must equal it.
+_linux_ref="$(mktemp -d)"
+rm -rf "${TARGET_DIR}/.cursor" "${TARGET_DIR}/.mcp.json" "${TARGET_DIR}/scripts"
+SELECTED_AGENTS="claude"
+VENDOR_MODE="copy"
+unset MCP_SELECTED_IDS MCP_PRESERVE_EXISTING
+MCP_PLATFORM="linux"
+_win_log="$(merge_mcp_json 2>&1 >/dev/null)"
+cp "${TARGET_DIR}/.mcp.json" "${_linux_ref}/linux.mcp.json"
+if ! echo "$_win_log" | grep -qF 'wrote the Windows entry'; then
+  _pass "linux: no Windows-entry notice on stderr"
+else
+  _fail "linux: no Windows-entry notice on stderr"
+fi
+
+# Case W1: Windows + copy — Windows entry, shim copied with CRLF, wrapper too.
+rm -rf "${TARGET_DIR}/.cursor" "${TARGET_DIR}/.mcp.json" "${TARGET_DIR}/scripts"
+MCP_PLATFORM="win32"
+_win_log="$(merge_mcp_json 2>&1 >/dev/null)"
+MCP_PLATFORM="linux"
+_assert_claude_windows_entry "${TARGET_DIR}/.mcp.json" "${_linux_ref}/linux.mcp.json" \
+  "windows+copy: eversis-collections is cmd /c … scripts\\mcp-bash.cmd -c <same locator as linux>"
+_assert_shim_copied "$TARGET_DIR" \
+  "windows+copy copies scripts/mcp-bash.cmd matching the template, CRLF line endings"
+_assert_wrapper_script_copied "$TARGET_DIR" \
+  "windows+copy still copies run-eversis-collections-mcp.sh"
+if echo "$_win_log" | grep -qF '[mcp-merge] claude: wrote the Windows entry (cmd /c scripts\mcp-bash.cmd); macOS / Linux teammates need a local-scope eversis-collections entry'; then
+  _pass "windows: stderr notice names the Windows entry and the local-scope entry for macOS / Linux"
+else
+  echo "    got: ${_win_log}"
+  _fail "windows: stderr notice names the Windows entry and the local-scope entry for macOS / Linux"
+fi
+
+# Quote parity: build the command line the way the spawner does (an element
+# with a space, tab or quote is wrapped in quotes, an inner quote becomes \"
+# with the backslashes before it doubled), then walk it toggling cmd's quote
+# state at every quote. Every & | < > ^ from the locator must sit inside a
+# quoted span, and the locator holds no % or !, so neither the entry line nor
+# %* in the shim can split it into extra commands. The ( ) of $(dirname "$d")
+# fall outside cmd's quoted span; mid-argument they are plain text to cmd,
+# and they stay harmless only while no ( ... ) block is open there, so every
+# unquoted ( ) before the locator must balance.
+if node -e '
+    const fs = require("fs");
+    const e = JSON.parse(fs.readFileSync(process.argv[1], "utf8")).mcpServers["eversis-collections"];
+    const bs = String.fromCharCode(92);
+    const q = String.fromCharCode(34);
+    const locator = e.args[e.args.length - 1];
+    if (/[%!]/.test(locator)) process.exit(2);
+    const quoteArg = (a) => {
+      if (a !== "" && !/[ \t"]/.test(a)) return a;
+      let out = q;
+      let slashes = 0;
+      for (const ch of a) {
+        if (ch === bs) { slashes += 1; continue; }
+        if (ch === q) { out += bs.repeat(slashes * 2 + 1) + q; }
+        else { out += bs.repeat(slashes) + ch; }
+        slashes = 0;
+      }
+      return out + bs.repeat(slashes * 2) + q;
+    };
+    let line = e.command;
+    let start = -1;
+    e.args.forEach((a, i) => {
+      line += " ";
+      if (i === e.args.length - 1) start = line.length;
+      line += quoteArg(a);
+    });
+    let quoted = false;
+    let depth = 0;
+    let metaInLocator = 0;
+    for (let i = 0; i < line.length; i++) {
+      const ch = line[i];
+      if (ch === q) { quoted = !quoted; continue; }
+      if (quoted) {
+        if (i >= start && "&|<>^".includes(ch)) metaInLocator += 1;
+        continue;
+      }
+      if (i >= start) {
+        if ("&|<>^".includes(ch)) process.exit(3);
+        continue;
+      }
+      if (ch === "(") depth += 1;
+      if (ch === ")") depth -= 1;
+      if (i === start - 1 && depth !== 0) process.exit(7);
+    }
+    if (quoted) process.exit(4);
+    if (metaInLocator === 0) process.exit(5);
+  ' "${TARGET_DIR}/.mcp.json"; then
+  _pass "windows: every & | < > ^ of the locator stays inside a span cmd treats as quoted, no block is open around it, no % or ! in the locator"
+else
+  _fail "windows: every & | < > ^ of the locator stays inside a span cmd treats as quoted, no block is open around it, no % or ! in the locator (exit $?)"
+fi
+
+# Guard text: a ( ) & | < > ^ in the shim-not-found message would end the
+# guard early, so every start would fail.
+if node -e '
+    const e = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")).mcpServers["eversis-collections"];
+    const open = e.args.indexOf("(if");
+    const close = e.args.indexOf("1>&2)");
+    if (open < 0 || close <= open) process.exit(1);
+    const guard = e.args.slice(open + 1, close);
+    if (!guard.includes("echo")) process.exit(2);
+    for (const a of guard) if (/[()&|<>^]/.test(a)) process.exit(3);
+    if (!guard.join(" ").includes("not found in %CD%")) process.exit(4);
+  ' "${TARGET_DIR}/.mcp.json"; then
+  _pass "windows: shim-not-found guard text holds no ( ) & | < > ^ between (if and 1>&2)"
+else
+  _fail "windows: shim-not-found guard text holds no ( ) & | < > ^ between (if and 1>&2) (exit $?)"
+fi
+
+# Case W2: Windows + submodule — same entry and shim.
+rm -rf "${TARGET_DIR}/.mcp.json" "${TARGET_DIR}/scripts"
+VENDOR_MODE="submodule"
+MCP_PLATFORM="win32"
+merge_mcp_json 2>/dev/null
+MCP_PLATFORM="linux"
+_assert_claude_windows_entry "${TARGET_DIR}/.mcp.json" "${_linux_ref}/linux.mcp.json" \
+  "windows+submodule: eversis-collections is the Windows cmd entry"
+_assert_shim_copied "$TARGET_DIR" \
+  "windows+submodule copies scripts/mcp-bash.cmd with CRLF"
+_assert_wrapper_script_copied "$TARGET_DIR" \
+  "windows+submodule still copies run-eversis-collections-mcp.sh"
+
+# Case W3: Windows + stale submodule pin — the shim comes from the running
+# installer (INSTALLER_FRAMEWORK_HOME), not from the pinned vendor tree.
+_pinned="$(mktemp -d)"
+mkdir -p "${_pinned}/templates"
+cp "${REPO_ROOT}/templates/mcp.json" "${_pinned}/templates/mcp.json"
+_saved_home="$COLLECTIONS_HOME"
+COLLECTIONS_HOME="$_pinned"
+INSTALLER_FRAMEWORK_HOME="$REPO_ROOT"
+export INSTALLER_FRAMEWORK_HOME
+rm -rf "${TARGET_DIR}/.mcp.json" "${TARGET_DIR}/scripts"
+VENDOR_MODE="submodule"
+MCP_PLATFORM="win32"
+merge_mcp_json 2>/dev/null
+MCP_PLATFORM="linux"
+_assert_claude_windows_entry "${TARGET_DIR}/.mcp.json" "${_linux_ref}/linux.mcp.json" \
+  "windows+submodule with a stale pin still emits the Windows entry"
+_assert_shim_copied "$TARGET_DIR" \
+  "windows+submodule with a stale pin copies the shim from INSTALLER_FRAMEWORK_HOME"
+COLLECTIONS_HOME="$_saved_home"
+unset INSTALLER_FRAMEWORK_HOME
+rm -rf "$_pinned"
+unset _pinned _saved_home
+
+# Case W4: Windows preserve mode (upgrade) — an existing bash -c entry is
+# regenerated to the Windows entry, other entries are kept; a second upgrade
+# keeps the Windows entry.
+rm -rf "${TARGET_DIR}/.mcp.json" "${TARGET_DIR}/scripts"
+node -e '
+    const fs = require("fs");
+    const [linuxFile, dst] = process.argv.slice(1);
+    const linux = JSON.parse(fs.readFileSync(linuxFile, "utf8")).mcpServers["eversis-collections"];
+    const j = { mcpServers: { "eversis-collections": linux, "my-private-server": { command: "node", args: ["./tools/mcp.js"] } } };
+    fs.writeFileSync(dst, JSON.stringify(j, null, 2) + "\n");
+  ' "${_linux_ref}/linux.mcp.json" "${TARGET_DIR}/.mcp.json"
+VENDOR_MODE="copy"
+MCP_SELECTED_IDS="context7"
+MCP_PRESERVE_EXISTING="true"
+MCP_PLATFORM="win32"
+merge_mcp_json 2>/dev/null
+MCP_PLATFORM="linux"
+_assert_claude_windows_entry "${TARGET_DIR}/.mcp.json" "${_linux_ref}/linux.mcp.json" \
+  "windows preserve: an existing bash -c entry is regenerated to the Windows entry"
+if node -e '
+    const j = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")).mcpServers;
+    if (JSON.stringify(j["my-private-server"]) !== JSON.stringify({ command: "node", args: ["./tools/mcp.js"] })) process.exit(1);
+    if (!j.context7) process.exit(1);
+  ' "${TARGET_DIR}/.mcp.json"; then
+  _pass "windows preserve: other entries kept, selected id added"
+else
+  _fail "windows preserve: other entries kept, selected id added"
+fi
+MCP_PLATFORM="win32"
+merge_mcp_json 2>/dev/null
+MCP_PLATFORM="linux"
+_assert_claude_windows_entry "${TARGET_DIR}/.mcp.json" "${_linux_ref}/linux.mcp.json" \
+  "windows preserve: an existing Windows entry stays the Windows entry"
+_assert_shim_copied "$TARGET_DIR" \
+  "windows preserve: scripts/mcp-bash.cmd copied on upgrade"
+unset MCP_SELECTED_IDS MCP_PRESERVE_EXISTING
+
+# Case W5: Windows leaves Cursor and the absolute Claude entry on docker.
+rm -rf "${TARGET_DIR}/.cursor" "${TARGET_DIR}/.mcp.json" "${TARGET_DIR}/scripts"
+SELECTED_AGENTS="cursor,claude"
+VENDOR_MODE=""
+MCP_PLATFORM="win32"
+merge_mcp_json 2>/dev/null
+MCP_PLATFORM="linux"
+_assert_docker_entry "${TARGET_DIR}/.cursor/mcp.json" '${env:AGENT_COLLECTIONS_HOME}/docker-compose.yml' \
+  '${workspaceFolder}' \
+  "windows: Cursor (absolute) entry unchanged"
+_assert_docker_entry "${TARGET_DIR}/.mcp.json" "\${AGENT_COLLECTIONS_HOME:-${REPO_ROOT}}/docker-compose.yml" \
+  '${CLAUDE_PROJECT_DIR:-.}' \
+  "windows: absolute (non-vendored) Claude entry unchanged"
+if [[ ! -e "${TARGET_DIR}/scripts/mcp-bash.cmd" ]]; then
+  _pass "windows: absolute Claude install does not copy the shim"
+else
+  _fail "windows: absolute Claude install does not copy the shim"
+fi
+rm -rf "${TARGET_DIR}/.cursor" "${TARGET_DIR}/.mcp.json"
+SELECTED_AGENTS="cursor"
+VENDOR_MODE="copy"
+MCP_PLATFORM="win32"
+merge_mcp_json 2>/dev/null
+MCP_PLATFORM="linux"
+_assert_docker_entry "${TARGET_DIR}/.cursor/mcp.json" '${workspaceFolder}/vendor/agent-collections/docker-compose.yml' \
+  '${workspaceFolder}' \
+  "windows: Cursor vendored entry unchanged"
+
+# Case W6: Windows + Pi-only vendored — Pi entry stays bash -c, no shim.
+rm -rf "${TARGET_DIR}/.cursor" "${TARGET_DIR}/.mcp.json" "${TARGET_DIR}/.pi" "${TARGET_DIR}/scripts"
+SELECTED_AGENTS="pi"
+VENDOR_MODE="copy"
+PI_STAGE_FAILED="false"
+MCP_PLATFORM="win32"
+merge_mcp_json 2>/dev/null
+MCP_PLATFORM="linux"
+if [[ "$PI_STAGE_FAILED" == "false" ]] && node -e '
+    const e = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")).mcpServers["eversis-collections"];
+    if (!e || e.command !== "bash" || e.args[0] !== "-c") process.exit(1);
+  ' "${TARGET_DIR}/.pi/mcp.json" && [[ ! -e "${TARGET_DIR}/scripts/mcp-bash.cmd" ]]; then
+  _pass "windows+pi-only vendored: Pi entry stays bash -c and no scripts/mcp-bash.cmd is written"
+else
+  _fail "windows+pi-only vendored: Pi entry stays bash -c and no scripts/mcp-bash.cmd is written"
+fi
+rm -rf "${TARGET_DIR}/.cursor" "${TARGET_DIR}/.mcp.json" "${TARGET_DIR}/.pi" "${TARGET_DIR}/scripts" "$_linux_ref"
+SELECTED_AGENTS="cursor"
+unset _linux_ref _win_log
 
 # --- Pi host ----------------------------------------------------------------
 # Asserts the Pi eversis-collections entry is a bash -c locator that walks up

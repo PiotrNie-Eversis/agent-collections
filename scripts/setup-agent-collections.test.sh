@@ -7,6 +7,11 @@ TMP="$(mktemp -d "${TMPDIR:-/tmp}/ac-smoke.XXXXXX")"
 cleanup() { rm -rf "$TMP"; }
 trap cleanup EXIT
 
+# The vendored Claude entry follows the installer's platform (Windows gets a
+# cmd entry that runs scripts\mcp-bash.cmd). Pinned so the bash -c checks below
+# hold on every machine; the Windows entry shapes are covered by the unit tests.
+export MCP_PLATFORM=linux
+
 echo "[smoke] framework-home unit tests"
 bash "${ROOT}/scripts/lib/setup-agent-collections/framework-home.test.sh"
 echo "[smoke] selection SSOT unit tests"
@@ -145,6 +150,8 @@ grep -qF '${CLAUDE_PROJECT_DIR' "${TARGET_CLAUDE}/.mcp.json" \
   && { echo "FAIL: .mcp.json still contains \${CLAUDE_PROJECT_DIR brace form"; exit 1; }
 [[ -f "${TARGET_CLAUDE}/scripts/run-eversis-collections-mcp.sh" ]] \
   || { echo "FAIL: missing scripts/run-eversis-collections-mcp.sh for vendored Claude"; exit 1; }
+[[ -f "${TARGET_CLAUDE}/scripts/mcp-bash.cmd" ]] \
+  || { echo "FAIL: missing scripts/mcp-bash.cmd for vendored Claude"; exit 1; }
 grep -qF 'dist/index.js' "${TARGET_CLAUDE}/.mcp.json" \
   && { echo "FAIL: .mcp.json still references the pre-Docker dist/index.js entry"; exit 1; }
 grep -qF 'vendor/agent-collections/.ai/prompts/public/' "${TARGET_CLAUDE}/CLAUDE.md" \

@@ -117,6 +117,11 @@ COLLECTIONS_HOME="$REPO_ROOT"
 TARGET_DIR="$MERGE_TARGET"
 SELECTED_AGENTS="claude"
 VENDOR_MODE="copy"
+# The vendored Claude entry follows the installer's platform; this test reads
+# args[1] of the macOS / Linux bash -c entry, so the platform is pinned (the
+# Windows entry carries the same locator and is covered by
+# mcp-merge.test.sh and mcp-bash-cmd.test.sh).
+MCP_PLATFORM="linux"
 unset MCP_SELECTED_IDS 2>/dev/null || true
 merge_mcp_json
 

@@ -17,6 +17,12 @@ const serverListPath = process.env.MCP_SERVER_LIST_PATH;
 // explicit --mcp-servers. Anything but "true" (incl. unset) keeps the
 // replace/prune behaviour that fresh installs and explicit refreshes rely on.
 const preserveExisting = process.env.MCP_PRESERVE_EXISTING === 'true';
+// The installer's platform decides the vendored Claude Code entry. Node's
+// process.platform gives the same answer as detect_os (win32 under Git Bash,
+// linux inside WSL). MCP_PLATFORM is a test seam so the tests can produce
+// either entry on any OS; only "win32" means Windows.
+const platform = process.env.MCP_PLATFORM || process.platform;
+const isWindows = platform === 'win32';
 
 function fail(msg) {
   console.error(`[mcp-merge] ${msg}`);
@@ -134,11 +140,46 @@ if (regenerateEversis) {
       'done;',
       'exit 1',
     ].join(' ');
-    picked['eversis-collections'] = {
-      command: 'bash',
-      args: ['-c', locator],
-      type: 'stdio',
-    };
+    if (isWindows) {
+      // Windows: a bare "bash" on PATH is often the WSL relay
+      // (WindowsApps\bash.exe), which runs the default WSL distro instead of
+      // Git Bash, so the server never starts. The entry runs cmd, which calls
+      // the committed scripts\mcp-bash.cmd shim; the shim finds Git Bash and
+      // passes "-c <locator>" on unchanged, so the same locator runs on every
+      // OS. cmd expands %CLAUDE_PROJECT_DIR% when it parses the line; when the
+      // variable is not set it stays literal, the cd fails quietly (2>nul) and
+      // the spawn cwd is used. The guard prints a clear message when the shim
+      // is not in that folder; it holds only the message, never the locator,
+      // and the message has no ( ) & | < > ^ that would end it early.
+      // No element except the locator holds a space or a quote, so the
+      // spawner never quotes them. After the spawner quotes the locator, its
+      // &&, and every & | < > ^ in it, is inside the span cmd treats as
+      // quoted; the ( ) of $(dirname "$d") fall outside that span, but no
+      // ( ... ) block is open where the locator starts, so they cannot close
+      // one. The locator holds no % or !.
+      const notFound =
+        'eversis-collections: scripts\\mcp-bash.cmd not found in %CD% - open the project root or run setup-agent-collections.sh --upgrade --sync again';
+      picked['eversis-collections'] = {
+        command: 'cmd',
+        args: [
+          '/c',
+          'cd', '/d', '%CLAUDE_PROJECT_DIR%', '2>nul', '&',
+          '(if', 'not', 'exist', 'scripts\\mcp-bash.cmd', 'echo', ...notFound.split(' '), '1>&2)', '&',
+          'scripts\\mcp-bash.cmd', '-c', locator,
+        ],
+        type: 'stdio',
+      };
+      // Entry shape only — never config values.
+      console.error(
+        '[mcp-merge] claude: wrote the Windows entry (cmd /c scripts\\mcp-bash.cmd); macOS / Linux teammates need a local-scope eversis-collections entry',
+      );
+    } else {
+      picked['eversis-collections'] = {
+        command: 'bash',
+        args: ['-c', locator],
+        type: 'stdio',
+      };
+    }
   } else {
     let cmdPath;
     if (host === 'claude') {
