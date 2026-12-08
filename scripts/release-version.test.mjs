@@ -26,6 +26,7 @@ import { PassThrough } from "node:stream";
 import { after, test } from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
+import { gitBashEnv, gitBashRequiredMessage, resolveGitBash } from "./lib/git-bash.mjs";
 import {
   bumpPackageVersion,
   compareVersions,
@@ -105,14 +106,25 @@ function changelogText(unreleased = DEFAULT_UNRELEASED, { withUnreleased = true 
 
 const PACKAGE_TEXT = '{\n  "name": "proj",\n  "version": "0.1.0",\n  "private": true,\n  "scripts": {\n    "x": "echo 1"\n  }\n}\n';
 
-/** Runs a command and fails the test on a non-zero exit. */
-function run(cwd, cmd, args) {
-  const r = spawnSync(cmd, args, { cwd, encoding: "utf8", env: CHILD_ENV });
+/** Runs a command and fails the test on a non-zero exit. env defaults to CHILD_ENV. */
+function run(cwd, cmd, args, env = CHILD_ENV) {
+  const r = spawnSync(cmd, args, { cwd, encoding: "utf8", env });
   assert.equal(r.status, 0, `${cmd} ${args.join(" ")} failed:\n${r.stderr}${r.stdout}`);
   return r.stdout.trim();
 }
 
 const g = (cwd, ...args) => run(cwd, "git", args);
+
+/**
+ * Runs release-to-master.sh in the bash release-master.mjs would use: Git Bash
+ * on Windows (a plain bash on the Windows PATH is often the WSL relay), plain
+ * "bash" elsewhere. Fails the test on a non-zero exit.
+ */
+function runReleaseScript(cwd, args) {
+  const command = resolveGitBash({ env: CHILD_ENV });
+  assert.ok(command, gitBashRequiredMessage("release-to-master.sh"));
+  return run(cwd, command, ["scripts/release-to-master.sh", ...args], gitBashEnv(command, CHILD_ENV));
+}
 
 /**
  * Creates a throwaway repository with a bare origin: master with the core
@@ -136,6 +148,7 @@ function makeRepo({ changelog = changelogText() } = {}) {
     ".release-exclude",
     "scripts/release-to-master.sh",
     "scripts/lib/release-paths.sh",
+    "scripts/lib/git-bash.mjs",
     "scripts/sync-changelog.mjs",
     "scripts/release-version.mjs",
     "scripts/release-master.mjs",
@@ -151,7 +164,7 @@ function makeRepo({ changelog = changelogText() } = {}) {
   g(repo, "switch", "-q", "-c", "develop");
   fs.writeFileSync(path.join(repo, "core.txt"), "core v2\n");
   g(repo, "commit", "-q", "-am", "core v2");
-  run(repo, "bash", ["scripts/release-to-master.sh", "--snapshot"]);
+  runReleaseScript(repo, ["--snapshot"]);
   g(repo, "remote", "add", "origin", origin);
   g(repo, "push", "-q", "origin", "master", "develop");
   return { repo, origin };

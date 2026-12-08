@@ -2,7 +2,11 @@
  * Tests for the version tag step of scripts/release-master.mjs.
  *
  * Unit tests run versionsInPreview(), summarizePreview() and statusLinesOnly()
- * on sample outputs of release-to-master.sh. CLI tests run
+ * on sample outputs of release-to-master.sh. Unit tests of
+ * scripts/lib/git-bash.mjs prove which bash is spawned on Windows (Git Bash at
+ * fixed locations, never bash from PATH, which is often the WSL relay) and with
+ * which PATH, and that macOS / Linux still get plain "bash" with the env
+ * unchanged; platform, env and the file probe are injected. CLI tests run
  * copies of release-master.mjs, release-version.mjs, release-to-master.sh and
  * sync-changelog.mjs as child processes in throwaway git repositories under
  * the OS temp dir, each with a bare repository as origin (no network, no
@@ -20,6 +24,7 @@ import path from "node:path";
 import { after, test } from "node:test";
 import { fileURLToPath } from "node:url";
 
+import { gitBashEnv, gitBashRequiredMessage, prependToPath, resolveGitBash } from "./lib/git-bash.mjs";
 import { statusLinesOnly, summarizePreview, versionsInPreview } from "./release-master.mjs";
 import { parseReleaseSubject } from "./release-version.mjs";
 
@@ -68,14 +73,31 @@ const CHANGELOG = [
 
 const PACKAGE_TEXT = '{\n  "name": "proj",\n  "version": "0.1.0",\n  "private": true\n}\n';
 
-/** Runs a command and fails the test on a non-zero exit. */
-function run(cwd, cmd, args) {
-  const r = spawnSync(cmd, args, { cwd, encoding: "utf8", env: CHILD_ENV });
+/** Runs a command and fails the test on a non-zero exit. env defaults to CHILD_ENV. */
+function run(cwd, cmd, args, env = CHILD_ENV) {
+  const r = spawnSync(cmd, args, { cwd, encoding: "utf8", env });
   assert.equal(r.status, 0, `${cmd} ${args.join(" ")} failed:\n${r.stderr}${r.stdout}`);
   return r.stdout.trim();
 }
 
 const g = (cwd, ...args) => run(cwd, "git", args);
+
+/**
+ * The bash to start release-to-master.sh with, chosen like release-master.mjs
+ * does: Git Bash on Windows (a plain bash on the Windows PATH is often the WSL
+ * relay), plain "bash" elsewhere. Returns { command, env } built on CHILD_ENV.
+ */
+function bashCommand() {
+  const command = resolveGitBash({ env: CHILD_ENV });
+  assert.ok(command, gitBashRequiredMessage("release-to-master.sh"));
+  return { command, env: gitBashEnv(command, CHILD_ENV) };
+}
+
+/** Runs release-to-master.sh in the bash of bashCommand(); fails the test on a non-zero exit. */
+function runReleaseScript(cwd, args) {
+  const { command, env } = bashCommand();
+  return run(cwd, command, ["scripts/release-to-master.sh", ...args], env);
+}
 
 /**
  * Creates a throwaway repository with a bare origin: master with the core
@@ -99,6 +121,7 @@ function makeRepo() {
     ".release-exclude",
     "scripts/release-to-master.sh",
     "scripts/lib/release-paths.sh",
+    "scripts/lib/git-bash.mjs",
     "scripts/sync-changelog.mjs",
     "scripts/release-version.mjs",
     "scripts/release-master.mjs",
@@ -114,7 +137,7 @@ function makeRepo() {
   g(repo, "switch", "-q", "-c", "develop");
   fs.writeFileSync(path.join(repo, "core.txt"), "core v2\n");
   g(repo, "commit", "-q", "-am", "core v2");
-  run(repo, "bash", ["scripts/release-to-master.sh", "--snapshot"]);
+  runReleaseScript(repo, ["--snapshot"]);
   g(repo, "remote", "add", "origin", origin);
   g(repo, "push", "-q", "origin", "master", "develop");
   return { repo, origin };
@@ -299,6 +322,151 @@ test("statusLinesOnly keeps the status lines of a copy and of a snapshot run", (
   assert.equal(statusLinesOnly(""), "");
 });
 
+// --- Unit: Git Bash lookup (scripts/lib/git-bash.mjs) --------------------------
+// Platform, environment and the file probe are injected, so these tests prove
+// the Windows choice on any platform without touching the disk.
+
+const PROGRAM_FILES = "C:\\Program Files";
+const PROGRAM_FILES_X86 = "C:\\Program Files (x86)";
+const LOCAL_APP_DATA = "C:\\Users\\u\\AppData\\Local";
+const WIN_ENV = {
+  ProgramFiles: PROGRAM_FILES,
+  "ProgramFiles(x86)": PROGRAM_FILES_X86,
+  LOCALAPPDATA: LOCAL_APP_DATA,
+  Path: "C:\\Windows\\system32;C:\\Windows",
+};
+const OVERRIDE_BASH = "D:\\tools\\Git\\bin\\bash.exe";
+const LOOKUP_STEPS = [
+  OVERRIDE_BASH,
+  `${PROGRAM_FILES}\\Git\\bin\\bash.exe`,
+  `${PROGRAM_FILES}\\Git\\usr\\bin\\bash.exe`,
+  `${PROGRAM_FILES_X86}\\Git\\bin\\bash.exe`,
+  `${LOCAL_APP_DATA}\\Programs\\Git\\bin\\bash.exe`,
+];
+
+/** A file probe that answers true only for the given Windows paths. */
+const filesAt = (...paths) => {
+  const existing = new Set(paths);
+  return (p) => existing.has(p);
+};
+
+const resolveWin = (env, isFile) => resolveGitBash({ platform: "win32", env, isFile });
+
+test("resolveGitBash returns plain bash on linux and darwin", () => {
+  const isFile = () => true;
+  assert.equal(resolveGitBash({ platform: "linux", env: WIN_ENV, isFile }), "bash");
+  assert.equal(resolveGitBash({ platform: "darwin", env: WIN_ENV, isFile }), "bash");
+});
+
+test("resolveGitBash on win32 takes each fixed location in order, even when all later ones exist", () => {
+  const env = { ...WIN_ENV, CLAUDE_CODE_GIT_BASH_PATH: OVERRIDE_BASH };
+  LOOKUP_STEPS.forEach((expected, i) => {
+    assert.equal(resolveWin(env, filesAt(...LOOKUP_STEPS.slice(i))), expected, `step ${i + 1}`);
+  });
+});
+
+test("resolveGitBash on win32 skips ProgramFiles(x86) when the variable is not set", () => {
+  const { "ProgramFiles(x86)": _unused, ...env } = WIN_ENV;
+  assert.equal(resolveWin(env, filesAt(LOOKUP_STEPS[3], LOOKUP_STEPS[4])), LOOKUP_STEPS[4]);
+});
+
+test("resolveGitBash on win32 reads the variables case-insensitively", () => {
+  const env = { PROGRAMFILES: PROGRAM_FILES, path: "C:\\Windows" };
+  assert.equal(resolveWin(env, filesAt(LOOKUP_STEPS[1])), LOOKUP_STEPS[1]);
+});
+
+test("resolveGitBash on win32 skips CLAUDE_CODE_GIT_BASH_PATH when it names a folder", () => {
+  const env = { ...WIN_ENV, CLAUDE_CODE_GIT_BASH_PATH: "D:\\tools\\Git\\bin" };
+  assert.equal(resolveWin(env, filesAt(LOOKUP_STEPS[1])), LOOKUP_STEPS[1]);
+});
+
+test("resolveGitBash on win32 uses a CLAUDE_CODE_GIT_BASH_PATH in double quotes without the quotes", () => {
+  const env = { ...WIN_ENV, CLAUDE_CODE_GIT_BASH_PATH: `"${OVERRIDE_BASH}"` };
+  assert.equal(resolveWin(env, filesAt(OVERRIDE_BASH, LOOKUP_STEPS[1])), OVERRIDE_BASH);
+});
+
+test("resolveGitBash on win32 finds Git Bash next to git.exe in Git\\cmd on PATH", () => {
+  const env = { ...WIN_ENV, Path: 'C:\\Windows\\system32;"D:\\Git\\cmd"' };
+  assert.equal(resolveWin(env, filesAt("D:\\Git\\cmd\\git.exe", "D:\\Git\\bin\\bash.exe")), "D:\\Git\\bin\\bash.exe");
+});
+
+test("resolveGitBash on win32 finds Git Bash two levels above git.exe in Git\\mingw64\\bin", () => {
+  const env = { ...WIN_ENV, Path: "D:\\Git\\mingw64\\bin" };
+  assert.equal(resolveWin(env, filesAt("D:\\Git\\mingw64\\bin\\git.exe", "D:\\Git\\bin\\bash.exe")), "D:\\Git\\bin\\bash.exe");
+});
+
+test("resolveGitBash on win32 tries every git.exe folder one level up before any two levels up", () => {
+  const env = { ...WIN_ENV, Path: "D:\\Git\\mingw64\\bin;E:\\Git\\cmd" };
+  const isFile = filesAt("D:\\Git\\mingw64\\bin\\git.exe", "D:\\Git\\bin\\bash.exe", "E:\\Git\\cmd\\git.exe", "E:\\Git\\bin\\bash.exe");
+  assert.equal(resolveWin(env, isFile), "E:\\Git\\bin\\bash.exe");
+});
+
+test("resolveGitBash on win32 skips empty and relative PATH entries such as the current folder", () => {
+  const env = { Path: ";.;Git\\cmd;" };
+  // Every git.exe and every bin\bash.exe "exists": only the relative entries could lead to one.
+  const isFile = (p) => /(^|\\)git\.exe$/i.test(p) || /(^|\\)bin\\bash\.exe$/i.test(p);
+  assert.equal(resolveWin(env, isFile), null);
+});
+
+test("resolveGitBash on win32 never returns the WSL relay bash from WindowsApps", () => {
+  const windowsApps = `${LOCAL_APP_DATA}\\Microsoft\\WindowsApps`;
+  const env = { ...WIN_ENV, Path: `C:\\Windows\\system32;${windowsApps}` };
+  assert.equal(resolveWin(env, filesAt(`${windowsApps}\\bash.exe`)), null);
+});
+
+test("resolveGitBash on win32 returns null when nothing is found, and the message names Git for Windows", () => {
+  assert.equal(resolveWin(WIN_ENV, filesAt()), null);
+  const message = gitBashRequiredMessage("release-to-master.sh");
+  assert.match(message, /Git for Windows \(Git Bash\) is required to run release-to-master\.sh\./);
+  assert.match(message, /CLAUDE_CODE_GIT_BASH_PATH/);
+});
+
+test("gitBashEnv puts usr\\bin and mingw64\\bin first on PATH for the bare MSYS bash", () => {
+  const env = { Path: "C:\\Windows", Other: "x" };
+  const expected = {
+    Path: `${PROGRAM_FILES}\\Git\\usr\\bin;${PROGRAM_FILES}\\Git\\mingw64\\bin;C:\\Windows`,
+    Other: "x",
+  };
+  assert.deepEqual(gitBashEnv(`${PROGRAM_FILES}\\Git\\usr\\bin\\bash.exe`, env, "win32"), expected);
+  assert.deepEqual(gitBashEnv("C:/Program Files/Git/usr/bin/bash.exe", env, "win32"), expected);
+  assert.deepEqual(env, { Path: "C:\\Windows", Other: "x" }, "the input env was changed");
+});
+
+test("gitBashEnv leaves the env unchanged for Git\\bin\\bash.exe and on other platforms", () => {
+  const env = { Path: "C:\\Windows" };
+  assert.equal(gitBashEnv(`${PROGRAM_FILES}\\Git\\bin\\bash.exe`, env, "win32"), env);
+  assert.equal(gitBashEnv("bash", env, "linux"), env);
+  assert.equal(gitBashEnv(`${PROGRAM_FILES}\\Git\\usr\\bin\\bash.exe`, env, "darwin"), env);
+});
+
+test("prependToPath on win32 leaves exactly one PATH variable", () => {
+  const out = prependToPath({ Path: "C:\\a", Other: "x" }, ["D:\\x"], "win32");
+  assert.deepEqual(out, { Path: "D:\\x;C:\\a", Other: "x" });
+  const both = prependToPath({ Path: "C:\\other", PATH: "C:\\a" }, ["D:\\x", "D:\\y"], "win32");
+  assert.deepEqual(both, { PATH: "D:\\x;D:\\y;C:\\a" });
+});
+
+test("prependToPath on linux joins with a colon, as before", () => {
+  assert.deepEqual(prependToPath({ PATH: "/usr/bin", Path: "kept" }, ["/opt/bin"], "linux"), {
+    PATH: "/opt/bin:/usr/bin",
+    Path: "kept",
+  });
+  assert.deepEqual(prependToPath({}, ["/opt/bin"], "linux"), { PATH: "/opt/bin:" });
+});
+
+test("the Pi load check installer env keeps its bin folder first, then the Git folders", () => {
+  const installBin = "C:\\Temp\\pi\\bin";
+  const usrBinBash = `${PROGRAM_FILES}\\Git\\usr\\bin\\bash.exe`;
+  const winEnv = prependToPath(gitBashEnv(usrBinBash, { Path: "C:\\Windows" }, "win32"), [installBin], "win32");
+  assert.deepEqual(winEnv, {
+    Path: `${installBin};${PROGRAM_FILES}\\Git\\usr\\bin;${PROGRAM_FILES}\\Git\\mingw64\\bin;C:\\Windows`,
+  });
+  const linuxBin = "/tmp/pi/bin";
+  const old = "/usr/local/bin:/usr/bin";
+  const linuxEnv = prependToPath(gitBashEnv("bash", { PATH: old }, "linux"), [linuxBin], "linux");
+  assert.deepEqual(linuxEnv, { PATH: `${linuxBin}:${old}` });
+});
+
 // --- CLI ---------------------------------------------------------------------
 
 test("(a) copy mode --yes tags the copied version commit and pushes the tag", () => {
@@ -389,7 +557,7 @@ test("(e2) snapshot range starts at the previous snapshot base (body line)", () 
   const { repo } = makeRepo();
   makeVersion(repo, "0.1.1");
   // A snapshot base after the 0.1.1 commit, made without the tag step.
-  run(repo, "bash", ["scripts/release-to-master.sh", "--snapshot"]);
+  runReleaseScript(repo, ["--snapshot"]);
   addUnreleasedEntry(repo, "Another fix.");
   makeVersion(repo, "0.1.2");
   g(repo, "push", "-q", "origin", "master", "develop");
@@ -405,7 +573,7 @@ test("(e2) snapshot base without a body line falls back to the sha in its subjec
   const v1 = makeVersion(repo, "0.1.1");
   // Replace the latest base with one whose message has only the subject.
   const parent = rev(repo, "master");
-  run(repo, "bash", ["scripts/release-to-master.sh", "--snapshot"]);
+  runReleaseScript(repo, ["--snapshot"]);
   const tree = rev(repo, "master^{tree}");
   const base = g(repo, "commit-tree", tree, "-p", parent, "-m", `release: develop@${g(repo, "rev-parse", "--short", v1)}`);
   g(repo, "update-ref", "refs/heads/master", base);
@@ -454,7 +622,7 @@ test("(e3) --snapshot offers no tag for a version lower than an existing tag", (
   const { repo } = makeRepo();
   makeVersion(repo, "0.2.0");
   // 0.2.0 reaches master as a copy without a tag; v0.3.0 is tagged elsewhere.
-  run(repo, "bash", ["scripts/release-to-master.sh"]);
+  runReleaseScript(repo, []);
   g(repo, "tag", "-a", "v0.3.0", "-m", "Agent Collections 0.3.0", "master");
   g(repo, "push", "-q", "origin", "master", "develop", "refs/tags/v0.3.0");
   coreCommit(repo, "core v3");
@@ -568,7 +736,8 @@ test("the preview shows a skipped count, --verbose the full list, and the list i
   assert.equal(verbose.stdout.match(/^ {2}skip \(work-only\) [0-9a-f]+ docs: /gm).length, 2);
   assert.doesNotMatch(verbose.stdout, /skipped 2 commit\(s\)/);
   // --verbose shows the script's own dry-run output whole and unchanged, as one block.
-  const script = spawnSync("bash", ["scripts/release-to-master.sh", "--dry-run"], { cwd: repo, encoding: "utf8", env: CHILD_ENV });
+  const bash = bashCommand();
+  const script = spawnSync(bash.command, ["scripts/release-to-master.sh", "--dry-run"], { cwd: repo, encoding: "utf8", env: bash.env });
   assert.equal(script.status, 0, `${script.stdout}\n${script.stderr}`);
   assert.ok(script.stdout.trim().length > 0, "the script printed nothing");
   assert.ok(verbose.stdout.includes(script.stdout), `script output not shown verbatim:\n--- script ---\n${script.stdout}\n--- release-master ---\n${verbose.stdout}`);
