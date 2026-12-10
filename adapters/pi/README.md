@@ -186,7 +186,7 @@ Tests (from the repository root): `node --test 'adapters/pi/*.test.mjs'` (unit t
 
 The installer writes the `eversis-collections` server into `.pi/mcp.json` (`mcpServers` format, no `inputs`). Pi does not expand `${VAR}` in `command` / `args` and starts servers in the session directory, so the entry is a `bash -c` locator that walks up from `$PWD` to the nearest directory containing `.pi/` (the project root):
 
-- **Vendored** (copy / submodule): execs `scripts/run-eversis-collections-mcp.sh` (copied for Pi as for Claude Code).
+- **Vendored** (copy / submodule): execs `scripts/run-eversis-collections-mcp.sh` (copied for Pi).
 - **Local:** `docker compose -f "${AGENT_COLLECTIONS_HOME:-<framework path>}/docker-compose.yml" run --rm -T eversis-collections` with `CONSUMER_PROJECT_ROOT` set to the project root. The `${…}` default is evaluated by bash, not by Pi. When the framework path contains a character that would break that double-quoted default (`}`, `"`, `$`, a backtick or `\`), the script first assigns the path single-quoted to `ac_home='…'` and the default becomes `$ac_home`, so bash still receives the exact path.
 
 Other selected catalog servers are copied as-is; the merge fails (as a Pi failure) if one still contains `${workspaceFolder}`, `${env:…}` or `CLAUDE_PROJECT_DIR` in `command` / `args`. Check the result with `pi mcp list`.

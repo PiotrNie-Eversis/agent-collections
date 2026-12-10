@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # mcp-merge.test.sh — unit tests for mcp-merge.sh host branching (Cursor vs
 # Claude Code) and the Claude-native syntax transform in mcp-merge.mjs.
+# Covers the vendored Claude Code entry (one direct docker call, identical on
+# every OS) including a runtime start and Compose resolution of its paths.
 # Also covers the Pi host: .pi/mcp.json bash -c locator entries and
 # Pi failure isolation.
 #
@@ -12,13 +14,6 @@ set -euo pipefail
 LIB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "${LIB_DIR}/../../.." && pwd)"
 WRAPPER_TEMPLATE="${REPO_ROOT}/templates/run-eversis-collections-mcp.sh"
-SHIM_TEMPLATE="${REPO_ROOT}/templates/mcp-bash.cmd"
-
-# The vendored Claude entry depends on the installer's platform (Windows gets
-# cmd + scripts\mcp-bash.cmd, every other OS bash -c). Pinned to linux so the
-# results do not depend on the machine running the tests; the Windows cases
-# below set win32 and reset it to linux afterwards.
-MCP_PLATFORM="linux"
 
 PASS=0
 FAIL=0
@@ -50,27 +45,29 @@ _assert_docker_entry() {
   fi
 }
 
-# Asserts the vendored Claude bash -c wrapper entry (no env object).
-_assert_claude_vendor_wrapper() {
+# Asserts the vendored Claude Code entry in $1 is exactly the one shared by
+# every OS: a direct docker call with the project-relative -f and
+# CONSUMER_PROJECT_ROOT "../.." in env, no other keys, keys in the order the
+# installer writes them, and no ${...} token anywhere (Claude Code expands
+# those at config time).
+_assert_claude_vendored_entry() {
   local file="$1" label="$2"
   if node -e '
       const fs = require("fs");
-      const file = process.argv[1];
-      const j = JSON.parse(fs.readFileSync(file, "utf8"));
-      const e = j.mcpServers["eversis-collections"];
-      if (!e) process.exit(1);
-      if (e.command !== "bash") process.exit(1);
-      if (!Array.isArray(e.args) || e.args[0] !== "-c") process.exit(1);
-      const locator = e.args[1] || "";
-      if (!locator.includes("$CLAUDE_PROJECT_DIR")) process.exit(1);
-      if (locator.includes("${CLAUDE_PROJECT_DIR")) process.exit(1);
-      if (!locator.includes("[ -n \"$CLAUDE_PROJECT_DIR\" ]")) process.exit(1);
-      if (e.type !== "stdio") process.exit(1);
-      if (e.env !== undefined) process.exit(1);
+      const e = JSON.parse(fs.readFileSync(process.argv[1], "utf8")).mcpServers["eversis-collections"];
+      const expected = {
+        command: "docker",
+        args: ["compose", "-f", "vendor/agent-collections/docker-compose.yml", "run", "--rm", "-T", "eversis-collections"],
+        type: "stdio",
+        env: { CONSUMER_PROJECT_ROOT: "../.." },
+      };
+      if (!e) process.exit(2);
+      if (JSON.stringify(e) !== JSON.stringify(expected)) process.exit(3);
+      if (JSON.stringify(e).includes("${")) process.exit(4);
     ' "$file"; then
     _pass "$label"
   else
-    _fail "$label"
+    _fail "$label (shape check exit $?)"
   fi
 }
 
@@ -84,49 +81,11 @@ _assert_wrapper_script_copied() {
   fi
 }
 
-# Asserts the vendored Claude entry written for Windows: cmd /c, then cd into
-# %CLAUDE_PROJECT_DIR% (cwd when unset), the shim-not-found guard and the
-# shim call with -c and the same locator as the macOS / Linux entry ($2 is a
-# .mcp.json from a linux run). No element but the locator holds a space or a
-# quote, so the spawner never quotes them. String.fromCharCode(92) is a
-# backslash (kept out of the inline script).
-_assert_claude_windows_entry() {
-  local file="$1" linux_file="$2" label="$3"
-  if node -e '
-      const fs = require("fs");
-      const [file, linuxFile] = process.argv.slice(1);
-      const bs = String.fromCharCode(92);
-      const e = JSON.parse(fs.readFileSync(file, "utf8")).mcpServers["eversis-collections"];
-      const linux = JSON.parse(fs.readFileSync(linuxFile, "utf8")).mcpServers["eversis-collections"];
-      if (!e || !linux || linux.command !== "bash") process.exit(2);
-      if (e.command !== "cmd" || !Array.isArray(e.args) || e.args[0] !== "/c") process.exit(3);
-      const head = ["/c", "cd", "/d", "%CLAUDE_PROJECT_DIR%", "2>nul", "&", "(if", "not", "exist", "scripts" + bs + "mcp-bash.cmd", "echo"];
-      if (JSON.stringify(e.args.slice(0, head.length)) !== JSON.stringify(head)) process.exit(4);
-      const tail = ["1>&2)", "&", "scripts" + bs + "mcp-bash.cmd", "-c", linux.args[1]];
-      if (JSON.stringify(e.args.slice(-tail.length)) !== JSON.stringify(tail)) process.exit(5);
-      for (const a of e.args.slice(0, -1)) {
-        if (typeof a !== "string" || a === "" || a.includes(" ") || a.includes("\"")) process.exit(6);
-      }
-      if (e.type !== "stdio" || e.env !== undefined) process.exit(7);
-    ' "$file" "$linux_file"; then
-    _pass "$label"
-  else
-    _fail "$label (shape check exit $?)"
-  fi
-}
-
-# Asserts scripts/mcp-bash.cmd equals the template and every line ends in
-# CRLF (byte codes 13 / 10), the line ending cmd.exe expects.
-_assert_shim_copied() {
-  local target="$1" label="$2"
-  local copied="${target}/scripts/mcp-bash.cmd"
-  if [[ -f "$copied" ]] && cmp -s "$SHIM_TEMPLATE" "$copied" && node -e '
-      const b = require("fs").readFileSync(process.argv[1]);
-      if (b.length < 2 || b[b.length - 1] !== 10 || b[b.length - 2] !== 13) process.exit(1);
-      for (let i = 0; i < b.length; i++) {
-        if (b[i] === 10 && (i === 0 || b[i - 1] !== 13)) process.exit(1);
-      }
-    ' "$copied"; then
+# Asserts that the path $1 does not exist (a helper file the installer must
+# not write).
+_assert_absent() {
+  local path="$1" label="$2"
+  if [[ ! -e "$path" ]]; then
     _pass "$label"
   else
     _fail "$label"
@@ -168,9 +127,9 @@ _assert_docker_entry "${TARGET_DIR}/.cursor/mcp.json" '${env:AGENT_COLLECTIONS_H
   '${workspaceFolder}' \
   "cursor (absolute) eversis-collections entry is docker compose -f \${env:AGENT_COLLECTIONS_HOME}/docker-compose.yml with env.CONSUMER_PROJECT_ROOT=\${workspaceFolder}"
 if [[ ! -f "${TARGET_DIR}/scripts/run-eversis-collections-mcp.sh" ]]; then
-  _pass "cursor absolute mode does not copy the Claude wrapper script"
+  _pass "cursor absolute mode does not copy the wrapper script"
 else
-  _fail "cursor absolute mode does not copy the Claude wrapper script"
+  _fail "cursor absolute mode does not copy the wrapper script"
 fi
 
 # Case 1b: cursor + vendored (copy) — relative -f path, same consumer-root token.
@@ -182,9 +141,9 @@ _assert_docker_entry "${TARGET_DIR}/.cursor/mcp.json" '${workspaceFolder}/vendor
   '${workspaceFolder}' \
   "cursor+copy vendor mode eversis-collections entry uses relative -f and env.CONSUMER_PROJECT_ROOT=\${workspaceFolder}"
 if [[ ! -f "${TARGET_DIR}/scripts/run-eversis-collections-mcp.sh" ]]; then
-  _pass "cursor+copy does not copy the Claude wrapper script"
+  _pass "cursor+copy does not copy the wrapper script"
 else
-  _fail "cursor+copy does not copy the Claude wrapper script"
+  _fail "cursor+copy does not copy the wrapper script"
 fi
 
 # Case 2: claude only, absolute (non-relative) mode — Claude-native syntax.
@@ -223,35 +182,94 @@ else
   _fail "claude .mcp.json is valid JSON"
 fi
 
-# Case 3: claude + vendored (copy) — bash -c locator wrapper.
+# Case 3: claude + vendored (copy) — the direct docker entry; no helper file
+# is written for Claude Code.
 rm -rf "${TARGET_DIR}/.cursor" "${TARGET_DIR}/.mcp.json" "${TARGET_DIR}/scripts"
 # Leave an unrelated file in scripts/ to prove merge does not wipe the dir.
 mkdir -p "${TARGET_DIR}/scripts"
 echo keep > "${TARGET_DIR}/scripts/unrelated.sh"
 VENDOR_MODE="copy"
 merge_mcp_json
-_assert_claude_vendor_wrapper "${TARGET_DIR}/.mcp.json" \
-  "claude+copy vendor mode eversis-collections entry is bash -c locator (no env)"
-_assert_wrapper_script_copied "$TARGET_DIR" \
-  "claude+copy copies run-eversis-collections-mcp.sh matching the template"
-if [[ -f "${TARGET_DIR}/scripts/unrelated.sh" ]]; then
+_assert_claude_vendored_entry "${TARGET_DIR}/.mcp.json" \
+  "claude+copy: eversis-collections is docker compose -f vendor/agent-collections/docker-compose.yml with env.CONSUMER_PROJECT_ROOT=../.."
+_assert_absent "${TARGET_DIR}/scripts/run-eversis-collections-mcp.sh" \
+  "claude+copy does not write scripts/run-eversis-collections-mcp.sh"
+_assert_absent "${TARGET_DIR}/scripts/mcp-bash.cmd" \
+  "claude+copy does not write scripts/mcp-bash.cmd"
+if [[ "$(cat "${TARGET_DIR}/scripts/unrelated.sh")" == "keep" ]]; then
   _pass "claude+copy leaves other files in scripts/ untouched"
 else
   _fail "claude+copy leaves other files in scripts/ untouched"
 fi
-# The shim is copied on every OS so the committed file is already there when
-# a Windows teammate runs Claude Code.
-_assert_shim_copied "$TARGET_DIR" \
-  "claude+copy on linux keeps the bash -c entry and still copies scripts/mcp-bash.cmd with CRLF"
 
-# Case 3b: claude + vendored (submodule) — same wrapper.
+# Case 3a: helper files a consumer already committed for an older entry stay
+# byte-identical: the installer neither deletes nor overwrites them.
+rm -rf "${TARGET_DIR}/.mcp.json" "${TARGET_DIR}/scripts"
+mkdir -p "${TARGET_DIR}/scripts"
+printf 'old wrapper\n' > "${TARGET_DIR}/scripts/run-eversis-collections-mcp.sh"
+printf '@echo off\r\nrem old shim\r\n' > "${TARGET_DIR}/scripts/mcp-bash.cmd"
+_helpers_before="$(mktemp -d)"
+cp "${TARGET_DIR}/scripts/run-eversis-collections-mcp.sh" "${TARGET_DIR}/scripts/mcp-bash.cmd" "$_helpers_before/"
+merge_mcp_json
+_assert_claude_vendored_entry "${TARGET_DIR}/.mcp.json" \
+  "claude+copy with old helper files on disk still writes the direct docker entry"
+if cmp -s "${_helpers_before}/run-eversis-collections-mcp.sh" "${TARGET_DIR}/scripts/run-eversis-collections-mcp.sh" \
+  && cmp -s "${_helpers_before}/mcp-bash.cmd" "${TARGET_DIR}/scripts/mcp-bash.cmd"; then
+  _pass "claude+copy leaves an existing scripts/run-eversis-collections-mcp.sh and scripts/mcp-bash.cmd byte-identical"
+else
+  _fail "claude+copy leaves an existing scripts/run-eversis-collections-mcp.sh and scripts/mcp-bash.cmd byte-identical"
+fi
+rm -rf "$_helpers_before"
+unset _helpers_before
+
+# Case 3b: claude + vendored (submodule) — same entry, same files.
 rm -rf "${TARGET_DIR}/.cursor" "${TARGET_DIR}/.mcp.json" "${TARGET_DIR}/scripts"
 VENDOR_MODE="submodule"
 merge_mcp_json
-_assert_claude_vendor_wrapper "${TARGET_DIR}/.mcp.json" \
-  "claude+submodule vendor mode eversis-collections entry is bash -c locator (no env)"
-_assert_wrapper_script_copied "$TARGET_DIR" \
-  "claude+submodule copies run-eversis-collections-mcp.sh matching the template"
+_assert_claude_vendored_entry "${TARGET_DIR}/.mcp.json" \
+  "claude+submodule: eversis-collections is the same direct docker entry"
+_assert_absent "${TARGET_DIR}/scripts/run-eversis-collections-mcp.sh" \
+  "claude+submodule does not write scripts/run-eversis-collections-mcp.sh"
+_assert_absent "${TARGET_DIR}/scripts/mcp-bash.cmd" \
+  "claude+submodule does not write scripts/mcp-bash.cmd"
+
+# Case 3c: the same entry for every installer platform. The code reads no
+# platform; MCP_PLATFORM is exported here only to prove that a value left in
+# the environment changes nothing.
+_platform_runs="$(mktemp -d)"
+for _platform in win32 linux unset; do
+  rm -rf "${TARGET_DIR}/.mcp.json" "${TARGET_DIR}/scripts"
+  if [[ "$_platform" == "unset" ]]; then
+    unset MCP_PLATFORM
+  else
+    export MCP_PLATFORM="$_platform"
+  fi
+  _platform_log="$(merge_mcp_json 2>&1 >/dev/null)"
+  unset MCP_PLATFORM
+  cp "${TARGET_DIR}/.mcp.json" "${_platform_runs}/${_platform}.mcp.json"
+  printf '%s\n' "$_platform_log" > "${_platform_runs}/${_platform}.log"
+done
+if cmp -s "${_platform_runs}/win32.mcp.json" "${_platform_runs}/linux.mcp.json" \
+  && cmp -s "${_platform_runs}/linux.mcp.json" "${_platform_runs}/unset.mcp.json"; then
+  _pass "platform independence: .mcp.json is byte-identical with MCP_PLATFORM=win32, MCP_PLATFORM=linux and unset"
+else
+  _fail "platform independence: .mcp.json is byte-identical with MCP_PLATFORM=win32, MCP_PLATFORM=linux and unset"
+fi
+_assert_claude_vendored_entry "${_platform_runs}/win32.mcp.json" \
+  "platform independence: the run with MCP_PLATFORM=win32 writes the direct docker entry"
+if ! grep -q 'process\.platform\|MCP_PLATFORM' "${LIB_DIR}/mcp-merge.mjs" "${LIB_DIR}/mcp-merge.sh"; then
+  _pass "platform independence: mcp-merge.mjs and mcp-merge.sh read no process.platform or MCP_PLATFORM"
+else
+  _fail "platform independence: mcp-merge.mjs and mcp-merge.sh read no process.platform or MCP_PLATFORM"
+fi
+if ! cat "${_platform_runs}"/*.log | grep -q 'Windows entry\|local-scope'; then
+  _pass "vendored Claude merge prints no Windows-entry or local-scope note on stderr"
+else
+  cat "${_platform_runs}"/*.log
+  _fail "vendored Claude merge prints no Windows-entry or local-scope note on stderr"
+fi
+rm -rf "$_platform_runs"
+unset _platform_runs _platform _platform_log
 
 # Case 4: both agents selected together — independent, non-interfering outputs.
 rm -rf "${TARGET_DIR}/.cursor" "${TARGET_DIR}/.mcp.json" "${TARGET_DIR}/scripts"
@@ -270,7 +288,8 @@ _assert_docker_entry "${TARGET_DIR}/.mcp.json" "\${AGENT_COLLECTIONS_HOME:-${REP
   '${CLAUDE_PROJECT_DIR:-.}' \
   "claude mcp.json (paired with cursor) still resolves the absolute-mode docker entry correctly"
 
-# Case 4b: cursor,claude + vendored copy — Cursor stays docker; Claude is wrapper.
+# Case 4b: cursor,claude + vendored copy — Cursor keeps its own docker entry;
+# Claude gets the direct docker entry.
 rm -rf "${TARGET_DIR}/.cursor" "${TARGET_DIR}/.mcp.json" "${TARGET_DIR}/scripts"
 SELECTED_AGENTS="cursor,claude"
 VENDOR_MODE="copy"
@@ -278,31 +297,29 @@ merge_mcp_json
 _assert_docker_entry "${TARGET_DIR}/.cursor/mcp.json" '${workspaceFolder}/vendor/agent-collections/docker-compose.yml' \
   '${workspaceFolder}' \
   "cursor,claude+copy keeps Cursor on docker + \${workspaceFolder}"
-_assert_claude_vendor_wrapper "${TARGET_DIR}/.mcp.json" \
-  "cursor,claude+copy puts Claude on the bash -c wrapper"
-_assert_wrapper_script_copied "$TARGET_DIR" \
-  "cursor,claude+copy copies the wrapper script once for Claude"
+_assert_claude_vendored_entry "${TARGET_DIR}/.mcp.json" \
+  "cursor,claude+copy puts Claude on the direct docker entry"
+_assert_absent "${TARGET_DIR}/scripts/run-eversis-collections-mcp.sh" \
+  "cursor,claude+copy writes no wrapper script"
 
-# Case 4b: submodule pin lacks the wrapper template. The running installer
-# still has it (INSTALLER_FRAMEWORK_HOME). COLLECTIONS_HOME is only the pin.
+# Case 4c: submodule pin without the wrapper template (COLLECTIONS_HOME is
+# only the pin). Claude needs no template, so the merge must not fail.
 _pinned="$(mktemp -d)"
 mkdir -p "${_pinned}/templates"
 cp "${REPO_ROOT}/templates/mcp.json" "${_pinned}/templates/mcp.json"
 _saved_home="$COLLECTIONS_HOME"
 COLLECTIONS_HOME="$_pinned"
-INSTALLER_FRAMEWORK_HOME="$REPO_ROOT"
-export INSTALLER_FRAMEWORK_HOME
 rm -rf "${TARGET_DIR}/.cursor" "${TARGET_DIR}/.mcp.json" "${TARGET_DIR}/scripts"
 SELECTED_AGENTS="claude"
 VENDOR_MODE="submodule"
 unset MCP_SELECTED_IDS
-merge_mcp_json
-_assert_claude_vendor_wrapper "${TARGET_DIR}/.mcp.json" \
-  "claude+submodule with a stale pin still emits the bash -c wrapper"
-_assert_wrapper_script_copied "$TARGET_DIR" \
-  "claude+submodule with a stale pin copies the wrapper from INSTALLER_FRAMEWORK_HOME"
+if ( merge_mcp_json ) >/dev/null 2>&1; then
+  _assert_claude_vendored_entry "${TARGET_DIR}/.mcp.json" \
+    "claude+submodule with a stale pin (no templates in the pin) still writes the direct docker entry"
+else
+  _fail "claude+submodule with a stale pin (no templates in the pin) does not fail the merge"
+fi
 COLLECTIONS_HOME="$_saved_home"
-unset INSTALLER_FRAMEWORK_HOME
 rm -rf "$_pinned"
 unset _pinned _saved_home
 
@@ -611,243 +628,202 @@ SELECTED_AGENTS="cursor"
 unset _atlassian_v2
 unset MCP_PRESERVE_EXISTING _preserve_before _preserve_log
 
-# --- Windows (installer platform win32) ---------------------------------------
-# On Windows a bare "bash" on PATH is often the WSL relay, so the vendored
-# Claude entry runs cmd, which calls the committed scripts\mcp-bash.cmd shim
-# with the unchanged locator. Every case sets MCP_PLATFORM=win32 and resets it
-# to linux afterwards.
+# --- Vendored Claude Code: upgrade, other hosts, runtime ----------------------
+# The vendored Claude entry is the same on every OS, so these cases need no
+# platform toggle.
 
-# Reference entry from a linux run: the Windows locator must equal it.
-_linux_ref="$(mktemp -d)"
-rm -rf "${TARGET_DIR}/.cursor" "${TARGET_DIR}/.mcp.json" "${TARGET_DIR}/scripts"
+# Case V1: preserve mode (upgrade) — an older bash -c locator entry and an
+# older Windows cmd entry are each regenerated to the direct docker entry;
+# other entries are kept and the selected id is added.
+_old_entries="$(mktemp -d)"
+cat > "${_old_entries}/bash.mcp.json" <<'JSON'
+{
+  "mcpServers": {
+    "eversis-collections": {
+      "command": "bash",
+      "args": ["-c", "d=\"$PWD\"; for _ in 1 2 3 4 5 6 7 8; do if [ -f \"$d/scripts/run-eversis-collections-mcp.sh\" ]; then exec \"$d/scripts/run-eversis-collections-mcp.sh\"; fi; d=\"$(dirname \"$d\")\"; done; exit 1"],
+      "type": "stdio"
+    },
+    "my-private-server": { "command": "node", "args": ["./tools/mcp.js"] }
+  }
+}
+JSON
+cat > "${_old_entries}/cmd.mcp.json" <<'JSON'
+{
+  "mcpServers": {
+    "eversis-collections": {
+      "command": "cmd",
+      "args": ["/c", "cd", "/d", "%CLAUDE_PROJECT_DIR%", "2>nul", "&", "scripts\\mcp-bash.cmd", "-c", "exit 1"],
+      "type": "stdio"
+    },
+    "my-private-server": { "command": "node", "args": ["./tools/mcp.js"] }
+  }
+}
+JSON
 SELECTED_AGENTS="claude"
-VENDOR_MODE="copy"
-unset MCP_SELECTED_IDS MCP_PRESERVE_EXISTING
-MCP_PLATFORM="linux"
-_win_log="$(merge_mcp_json 2>&1 >/dev/null)"
-cp "${TARGET_DIR}/.mcp.json" "${_linux_ref}/linux.mcp.json"
-if ! echo "$_win_log" | grep -qF 'wrote the Windows entry'; then
-  _pass "linux: no Windows-entry notice on stderr"
-else
-  _fail "linux: no Windows-entry notice on stderr"
-fi
-
-# Case W1: Windows + copy — Windows entry, shim copied with CRLF, wrapper too.
-rm -rf "${TARGET_DIR}/.cursor" "${TARGET_DIR}/.mcp.json" "${TARGET_DIR}/scripts"
-MCP_PLATFORM="win32"
-_win_log="$(merge_mcp_json 2>&1 >/dev/null)"
-MCP_PLATFORM="linux"
-_assert_claude_windows_entry "${TARGET_DIR}/.mcp.json" "${_linux_ref}/linux.mcp.json" \
-  "windows+copy: eversis-collections is cmd /c … scripts\\mcp-bash.cmd -c <same locator as linux>"
-_assert_shim_copied "$TARGET_DIR" \
-  "windows+copy copies scripts/mcp-bash.cmd matching the template, CRLF line endings"
-_assert_wrapper_script_copied "$TARGET_DIR" \
-  "windows+copy still copies run-eversis-collections-mcp.sh"
-if echo "$_win_log" | grep -qF '[mcp-merge] claude: wrote the Windows entry (cmd /c scripts\mcp-bash.cmd); macOS / Linux teammates need a local-scope eversis-collections entry'; then
-  _pass "windows: stderr notice names the Windows entry and the local-scope entry for macOS / Linux"
-else
-  echo "    got: ${_win_log}"
-  _fail "windows: stderr notice names the Windows entry and the local-scope entry for macOS / Linux"
-fi
-
-# Quote parity: build the command line the way the spawner does (an element
-# with a space, tab or quote is wrapped in quotes, an inner quote becomes \"
-# with the backslashes before it doubled), then walk it toggling cmd's quote
-# state at every quote. Every & | < > ^ from the locator must sit inside a
-# quoted span, and the locator holds no % or !, so neither the entry line nor
-# %* in the shim can split it into extra commands. The ( ) of $(dirname "$d")
-# fall outside cmd's quoted span; mid-argument they are plain text to cmd,
-# and they stay harmless only while no ( ... ) block is open there, so every
-# unquoted ( ) before the locator must balance.
-if node -e '
-    const fs = require("fs");
-    const e = JSON.parse(fs.readFileSync(process.argv[1], "utf8")).mcpServers["eversis-collections"];
-    const bs = String.fromCharCode(92);
-    const q = String.fromCharCode(34);
-    const locator = e.args[e.args.length - 1];
-    if (/[%!]/.test(locator)) process.exit(2);
-    const quoteArg = (a) => {
-      if (a !== "" && !/[ \t"]/.test(a)) return a;
-      let out = q;
-      let slashes = 0;
-      for (const ch of a) {
-        if (ch === bs) { slashes += 1; continue; }
-        if (ch === q) { out += bs.repeat(slashes * 2 + 1) + q; }
-        else { out += bs.repeat(slashes) + ch; }
-        slashes = 0;
-      }
-      return out + bs.repeat(slashes * 2) + q;
-    };
-    let line = e.command;
-    let start = -1;
-    e.args.forEach((a, i) => {
-      line += " ";
-      if (i === e.args.length - 1) start = line.length;
-      line += quoteArg(a);
-    });
-    let quoted = false;
-    let depth = 0;
-    let metaInLocator = 0;
-    for (let i = 0; i < line.length; i++) {
-      const ch = line[i];
-      if (ch === q) { quoted = !quoted; continue; }
-      if (quoted) {
-        if (i >= start && "&|<>^".includes(ch)) metaInLocator += 1;
-        continue;
-      }
-      if (i >= start) {
-        if ("&|<>^".includes(ch)) process.exit(3);
-        continue;
-      }
-      if (ch === "(") depth += 1;
-      if (ch === ")") depth -= 1;
-      if (i === start - 1 && depth !== 0) process.exit(7);
-    }
-    if (quoted) process.exit(4);
-    if (metaInLocator === 0) process.exit(5);
-  ' "${TARGET_DIR}/.mcp.json"; then
-  _pass "windows: every & | < > ^ of the locator stays inside a span cmd treats as quoted, no block is open around it, no % or ! in the locator"
-else
-  _fail "windows: every & | < > ^ of the locator stays inside a span cmd treats as quoted, no block is open around it, no % or ! in the locator (exit $?)"
-fi
-
-# Guard text: a ( ) & | < > ^ in the shim-not-found message would end the
-# guard early, so every start would fail.
-if node -e '
-    const e = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")).mcpServers["eversis-collections"];
-    const open = e.args.indexOf("(if");
-    const close = e.args.indexOf("1>&2)");
-    if (open < 0 || close <= open) process.exit(1);
-    const guard = e.args.slice(open + 1, close);
-    if (!guard.includes("echo")) process.exit(2);
-    for (const a of guard) if (/[()&|<>^]/.test(a)) process.exit(3);
-    if (!guard.join(" ").includes("not found in %CD%")) process.exit(4);
-  ' "${TARGET_DIR}/.mcp.json"; then
-  _pass "windows: shim-not-found guard text holds no ( ) & | < > ^ between (if and 1>&2)"
-else
-  _fail "windows: shim-not-found guard text holds no ( ) & | < > ^ between (if and 1>&2) (exit $?)"
-fi
-
-# Case W2: Windows + submodule — same entry and shim.
-rm -rf "${TARGET_DIR}/.mcp.json" "${TARGET_DIR}/scripts"
-VENDOR_MODE="submodule"
-MCP_PLATFORM="win32"
-merge_mcp_json 2>/dev/null
-MCP_PLATFORM="linux"
-_assert_claude_windows_entry "${TARGET_DIR}/.mcp.json" "${_linux_ref}/linux.mcp.json" \
-  "windows+submodule: eversis-collections is the Windows cmd entry"
-_assert_shim_copied "$TARGET_DIR" \
-  "windows+submodule copies scripts/mcp-bash.cmd with CRLF"
-_assert_wrapper_script_copied "$TARGET_DIR" \
-  "windows+submodule still copies run-eversis-collections-mcp.sh"
-
-# Case W3: Windows + stale submodule pin — the shim comes from the running
-# installer (INSTALLER_FRAMEWORK_HOME), not from the pinned vendor tree.
-_pinned="$(mktemp -d)"
-mkdir -p "${_pinned}/templates"
-cp "${REPO_ROOT}/templates/mcp.json" "${_pinned}/templates/mcp.json"
-_saved_home="$COLLECTIONS_HOME"
-COLLECTIONS_HOME="$_pinned"
-INSTALLER_FRAMEWORK_HOME="$REPO_ROOT"
-export INSTALLER_FRAMEWORK_HOME
-rm -rf "${TARGET_DIR}/.mcp.json" "${TARGET_DIR}/scripts"
-VENDOR_MODE="submodule"
-MCP_PLATFORM="win32"
-merge_mcp_json 2>/dev/null
-MCP_PLATFORM="linux"
-_assert_claude_windows_entry "${TARGET_DIR}/.mcp.json" "${_linux_ref}/linux.mcp.json" \
-  "windows+submodule with a stale pin still emits the Windows entry"
-_assert_shim_copied "$TARGET_DIR" \
-  "windows+submodule with a stale pin copies the shim from INSTALLER_FRAMEWORK_HOME"
-COLLECTIONS_HOME="$_saved_home"
-unset INSTALLER_FRAMEWORK_HOME
-rm -rf "$_pinned"
-unset _pinned _saved_home
-
-# Case W4: Windows preserve mode (upgrade) — an existing bash -c entry is
-# regenerated to the Windows entry, other entries are kept; a second upgrade
-# keeps the Windows entry.
-rm -rf "${TARGET_DIR}/.mcp.json" "${TARGET_DIR}/scripts"
-node -e '
-    const fs = require("fs");
-    const [linuxFile, dst] = process.argv.slice(1);
-    const linux = JSON.parse(fs.readFileSync(linuxFile, "utf8")).mcpServers["eversis-collections"];
-    const j = { mcpServers: { "eversis-collections": linux, "my-private-server": { command: "node", args: ["./tools/mcp.js"] } } };
-    fs.writeFileSync(dst, JSON.stringify(j, null, 2) + "\n");
-  ' "${_linux_ref}/linux.mcp.json" "${TARGET_DIR}/.mcp.json"
 VENDOR_MODE="copy"
 MCP_SELECTED_IDS="context7"
 MCP_PRESERVE_EXISTING="true"
-MCP_PLATFORM="win32"
-merge_mcp_json 2>/dev/null
-MCP_PLATFORM="linux"
-_assert_claude_windows_entry "${TARGET_DIR}/.mcp.json" "${_linux_ref}/linux.mcp.json" \
-  "windows preserve: an existing bash -c entry is regenerated to the Windows entry"
-if node -e '
-    const j = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")).mcpServers;
-    if (JSON.stringify(j["my-private-server"]) !== JSON.stringify({ command: "node", args: ["./tools/mcp.js"] })) process.exit(1);
-    if (!j.context7) process.exit(1);
-  ' "${TARGET_DIR}/.mcp.json"; then
-  _pass "windows preserve: other entries kept, selected id added"
-else
-  _fail "windows preserve: other entries kept, selected id added"
-fi
-MCP_PLATFORM="win32"
-merge_mcp_json 2>/dev/null
-MCP_PLATFORM="linux"
-_assert_claude_windows_entry "${TARGET_DIR}/.mcp.json" "${_linux_ref}/linux.mcp.json" \
-  "windows preserve: an existing Windows entry stays the Windows entry"
-_assert_shim_copied "$TARGET_DIR" \
-  "windows preserve: scripts/mcp-bash.cmd copied on upgrade"
-unset MCP_SELECTED_IDS MCP_PRESERVE_EXISTING
+for _old in bash cmd; do
+  rm -rf "${TARGET_DIR}/.cursor" "${TARGET_DIR}/.mcp.json" "${TARGET_DIR}/scripts"
+  cp "${_old_entries}/${_old}.mcp.json" "${TARGET_DIR}/.mcp.json"
+  merge_mcp_json 2>/dev/null
+  _assert_claude_vendored_entry "${TARGET_DIR}/.mcp.json" \
+    "preserve: an older ${_old} entry is regenerated to the direct docker entry"
+  if node -e '
+      const j = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")).mcpServers;
+      if (JSON.stringify(j["my-private-server"]) !== JSON.stringify({ command: "node", args: ["./tools/mcp.js"] })) process.exit(1);
+      if (!j.context7) process.exit(1);
+    ' "${TARGET_DIR}/.mcp.json"; then
+    _pass "preserve from an older ${_old} entry: my-private-server kept, selected id added"
+  else
+    _fail "preserve from an older ${_old} entry: my-private-server kept, selected id added"
+  fi
+done
+rm -rf "$_old_entries"
+unset _old_entries _old MCP_SELECTED_IDS MCP_PRESERVE_EXISTING
 
-# Case W5: Windows leaves Cursor and the absolute Claude entry on docker.
-rm -rf "${TARGET_DIR}/.cursor" "${TARGET_DIR}/.mcp.json" "${TARGET_DIR}/scripts"
-SELECTED_AGENTS="cursor,claude"
-VENDOR_MODE=""
-MCP_PLATFORM="win32"
-merge_mcp_json 2>/dev/null
-MCP_PLATFORM="linux"
-_assert_docker_entry "${TARGET_DIR}/.cursor/mcp.json" '${env:AGENT_COLLECTIONS_HOME}/docker-compose.yml' \
-  '${workspaceFolder}' \
-  "windows: Cursor (absolute) entry unchanged"
-_assert_docker_entry "${TARGET_DIR}/.mcp.json" "\${AGENT_COLLECTIONS_HOME:-${REPO_ROOT}}/docker-compose.yml" \
-  '${CLAUDE_PROJECT_DIR:-.}' \
-  "windows: absolute (non-vendored) Claude entry unchanged"
-if [[ ! -e "${TARGET_DIR}/scripts/mcp-bash.cmd" ]]; then
-  _pass "windows: absolute Claude install does not copy the shim"
-else
-  _fail "windows: absolute Claude install does not copy the shim"
-fi
-rm -rf "${TARGET_DIR}/.cursor" "${TARGET_DIR}/.mcp.json"
-SELECTED_AGENTS="cursor"
-VENDOR_MODE="copy"
-MCP_PLATFORM="win32"
-merge_mcp_json 2>/dev/null
-MCP_PLATFORM="linux"
-_assert_docker_entry "${TARGET_DIR}/.cursor/mcp.json" '${workspaceFolder}/vendor/agent-collections/docker-compose.yml' \
-  '${workspaceFolder}' \
-  "windows: Cursor vendored entry unchanged"
-
-# Case W6: Windows + Pi-only vendored — Pi entry stays bash -c, no shim.
+# Case V2: pi + claude + copy — the Pi entry keeps its bash -c locator and
+# the wrapper is copied because Pi execs it; Claude gets the direct entry.
 rm -rf "${TARGET_DIR}/.cursor" "${TARGET_DIR}/.mcp.json" "${TARGET_DIR}/.pi" "${TARGET_DIR}/scripts"
-SELECTED_AGENTS="pi"
+SELECTED_AGENTS="claude,pi"
 VENDOR_MODE="copy"
 PI_STAGE_FAILED="false"
-MCP_PLATFORM="win32"
-merge_mcp_json 2>/dev/null
-MCP_PLATFORM="linux"
+merge_mcp_json
+_assert_claude_vendored_entry "${TARGET_DIR}/.mcp.json" \
+  "claude,pi+copy: Claude gets the direct docker entry"
 if [[ "$PI_STAGE_FAILED" == "false" ]] && node -e '
     const e = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")).mcpServers["eversis-collections"];
     if (!e || e.command !== "bash" || e.args[0] !== "-c") process.exit(1);
-  ' "${TARGET_DIR}/.pi/mcp.json" && [[ ! -e "${TARGET_DIR}/scripts/mcp-bash.cmd" ]]; then
-  _pass "windows+pi-only vendored: Pi entry stays bash -c and no scripts/mcp-bash.cmd is written"
+    if (!e.args[1].includes("exec \"$d/scripts/run-eversis-collections-mcp.sh\"")) process.exit(1);
+  ' "${TARGET_DIR}/.pi/mcp.json"; then
+  _pass "claude,pi+copy: Pi entry stays the bash -c locator that execs the wrapper"
 else
-  _fail "windows+pi-only vendored: Pi entry stays bash -c and no scripts/mcp-bash.cmd is written"
+  _fail "claude,pi+copy: Pi entry stays the bash -c locator that execs the wrapper"
 fi
-rm -rf "${TARGET_DIR}/.cursor" "${TARGET_DIR}/.mcp.json" "${TARGET_DIR}/.pi" "${TARGET_DIR}/scripts" "$_linux_ref"
+_assert_wrapper_script_copied "$TARGET_DIR" \
+  "claude,pi+copy copies run-eversis-collections-mcp.sh for Pi"
+_assert_absent "${TARGET_DIR}/scripts/mcp-bash.cmd" \
+  "claude,pi+copy does not write scripts/mcp-bash.cmd"
+
+# Case V3: pi-only + copy — wrapper copied, no shim.
+rm -rf "${TARGET_DIR}/.mcp.json" "${TARGET_DIR}/.pi" "${TARGET_DIR}/scripts"
+SELECTED_AGENTS="pi"
+merge_mcp_json
+_assert_wrapper_script_copied "$TARGET_DIR" \
+  "pi-only+copy copies run-eversis-collections-mcp.sh"
+_assert_absent "${TARGET_DIR}/scripts/mcp-bash.cmd" \
+  "pi-only+copy does not write scripts/mcp-bash.cmd"
+
+# Case V4: Cursor and the absolute (non-vendored) Claude entry are unchanged,
+# and an absolute Claude install writes no helper file.
+rm -rf "${TARGET_DIR}/.cursor" "${TARGET_DIR}/.mcp.json" "${TARGET_DIR}/.pi" "${TARGET_DIR}/scripts"
+SELECTED_AGENTS="cursor,claude"
+VENDOR_MODE=""
+merge_mcp_json 2>/dev/null
+_assert_docker_entry "${TARGET_DIR}/.cursor/mcp.json" '${env:AGENT_COLLECTIONS_HOME}/docker-compose.yml' \
+  '${workspaceFolder}' \
+  "Cursor (absolute) entry unchanged"
+_assert_docker_entry "${TARGET_DIR}/.mcp.json" "\${AGENT_COLLECTIONS_HOME:-${REPO_ROOT}}/docker-compose.yml" \
+  '${CLAUDE_PROJECT_DIR:-.}' \
+  "absolute (non-vendored) Claude entry unchanged"
+_assert_absent "${TARGET_DIR}/scripts/mcp-bash.cmd" \
+  "absolute Claude install does not write scripts/mcp-bash.cmd"
+rm -rf "${TARGET_DIR}/.cursor" "${TARGET_DIR}/.mcp.json"
 SELECTED_AGENTS="cursor"
-unset _linux_ref _win_log
+VENDOR_MODE="copy"
+merge_mcp_json 2>/dev/null
+_assert_docker_entry "${TARGET_DIR}/.cursor/mcp.json" '${workspaceFolder}/vendor/agent-collections/docker-compose.yml' \
+  '${workspaceFolder}' \
+  "Cursor vendored entry unchanged"
+
+# Case V5: runtime — start the merged entry the way an MCP client does (no
+# shell, argv only, its env added, cwd = project root) with a fake docker
+# first on PATH that logs its argv, physical cwd and CONSUMER_PROJECT_ROOT.
+rm -rf "${TARGET_DIR}/.cursor" "${TARGET_DIR}/.mcp.json" "${TARGET_DIR}/scripts"
+SELECTED_AGENTS="claude"
+VENDOR_MODE="copy"
+merge_mcp_json
+_run_root="$(mktemp -d)"
+_fake_bin="$(mktemp -d)"
+mkdir -p "${_run_root}/vendor/agent-collections"
+cp "${REPO_ROOT}/docker-compose.yml" "${_run_root}/vendor/agent-collections/docker-compose.yml"
+cat > "${_fake_bin}/docker" <<'STUB'
+#!/usr/bin/env bash
+{
+  for a in "$@"; do printf 'arg=%s\n' "$a"; done
+  printf 'cwd=%s\n' "$(pwd -P)"
+  printf 'root=%s\n' "${CONSUMER_PROJECT_ROOT:-<unset>}"
+} > "$FAKE_DOCKER_LOG"
+STUB
+chmod +x "${_fake_bin}/docker"
+# Node on Windows joins PATH with ";" and cannot spawn the extensionless bash
+# stub (it needs a .exe or .cmd), so the spawn is skipped there. The platform
+# comes from Node itself because Node does the spawn; uname and MCP_PLATFORM
+# can disagree with it under Git Bash. The setup above still runs because
+# Case V6 reuses the temp project root.
+_node_platform="$(node -p process.platform)"
+if [[ "$_node_platform" == "win32" ]]; then
+  echo "  skipped: runtime fake-docker spawn (Node on Windows cannot spawn the extensionless bash stub)"
+elif node -e '
+    const fs = require("fs");
+    const { spawnSync } = require("child_process");
+    const [file, root, fakeBin, log] = process.argv.slice(1);
+    const e = JSON.parse(fs.readFileSync(file, "utf8")).mcpServers["eversis-collections"];
+    const env = { ...process.env, ...e.env, PATH: fakeBin + ":" + process.env.PATH, FAKE_DOCKER_LOG: log };
+    delete env.CLAUDE_PROJECT_DIR;
+    const r = spawnSync(e.command, e.args, { cwd: root, env, shell: false, stdio: "inherit" });
+    process.exit(r.status === 0 ? 0 : 1);
+  ' "${TARGET_DIR}/.mcp.json" "$_run_root" "$_fake_bin" "${_fake_bin}/docker.log"; then
+  _expected_log="$(printf 'arg=%s\n' compose -f vendor/agent-collections/docker-compose.yml run --rm -T eversis-collections
+    printf 'cwd=%s\n' "$(cd "$_run_root" && pwd -P)"
+    printf 'root=../..\n')"
+  if [[ "$(cat "${_fake_bin}/docker.log")" == "$_expected_log" ]]; then
+    _pass "runtime: the entry starts docker without a shell with the seven args, cwd = project root, CONSUMER_PROJECT_ROOT=../.."
+  else
+    cat "${_fake_bin}/docker.log"
+    _fail "runtime: the entry starts docker without a shell with the seven args, cwd = project root, CONSUMER_PROJECT_ROOT=../.."
+  fi
+else
+  _fail "runtime: the entry starts the fake docker from the project root"
+fi
+
+# Case V6: Compose resolution with the real Docker CLI — Compose resolves the
+# relative CONSUMER_PROJECT_ROOT against the compose file's folder, so the
+# /workspace source is the project root, and the project name stays
+# agent-collections (the name the built image is tagged with). docker compose
+# config needs no running daemon; without the CLI the case is skipped.
+if docker compose version >/dev/null 2>&1; then
+  mkdir -p "${_run_root}/vendor/agent-collections/mcp/eversis-collections-mcp"
+  _compose_json="$(cd "$_run_root" && env -u COMPOSE_PROJECT_NAME -u COMPOSE_FILE CONSUMER_PROJECT_ROOT=../.. \
+    docker compose -f vendor/agent-collections/docker-compose.yml config --format json 2>&1)" || true
+  # The node exit code is captured before the check so the failure message
+  # names which assertion failed; $? inside the else branch would be the
+  # status of the if, not of node.
+  _compose_rc=0
+  node -e '
+      const [raw, physical, logical] = process.argv.slice(1);
+      let c;
+      try { c = JSON.parse(raw); } catch { process.exit(2); }
+      if (c.name !== "agent-collections") process.exit(3);
+      const vols = (c.services["eversis-collections"] || {}).volumes || [];
+      const ws = vols.find((v) => v.target === "/workspace");
+      if (!ws) process.exit(4);
+      if (ws.source !== physical && ws.source !== logical) process.exit(5);
+    ' "$_compose_json" "$(cd "$_run_root" && pwd -P)" "$_run_root" || _compose_rc=$?
+  if [[ "$_compose_rc" -eq 0 ]]; then
+    _pass "compose: with CONSUMER_PROJECT_ROOT=../.. the /workspace source is the project root and the project name is agent-collections"
+  else
+    echo "    got: ${_compose_json}"
+    _fail "compose: with CONSUMER_PROJECT_ROOT=../.. the /workspace source is the project root and the project name is agent-collections (exit ${_compose_rc})"
+  fi
+else
+  echo "  skipped: compose resolution of CONSUMER_PROJECT_ROOT=../.. (docker compose is not available)"
+fi
+rm -rf "$_run_root" "$_fake_bin" "${TARGET_DIR}/.mcp.json" "${TARGET_DIR}/scripts" "${TARGET_DIR}/.pi"
+PI_STAGE_FAILED="false"
+SELECTED_AGENTS="cursor"
+unset _run_root _fake_bin _expected_log _compose_json _compose_rc _node_platform
 
 # --- Pi host ----------------------------------------------------------------
 # Asserts the Pi eversis-collections entry is a bash -c locator that walks up

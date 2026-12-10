@@ -7,11 +7,6 @@ TMP="$(mktemp -d "${TMPDIR:-/tmp}/ac-smoke.XXXXXX")"
 cleanup() { rm -rf "$TMP"; }
 trap cleanup EXIT
 
-# The vendored Claude entry follows the installer's platform (Windows gets a
-# cmd entry that runs scripts\mcp-bash.cmd). Pinned so the bash -c checks below
-# hold on every machine; the Windows entry shapes are covered by the unit tests.
-export MCP_PLATFORM=linux
-
 echo "[smoke] framework-home unit tests"
 bash "${ROOT}/scripts/lib/setup-agent-collections/framework-home.test.sh"
 echo "[smoke] selection SSOT unit tests"
@@ -134,24 +129,23 @@ grep -qF '.claude/skills/' "$CLAUDE_INSTALL_LOG" \
 [[ -f "${TARGET_CLAUDE}/.cursor/mcp.json" ]] && { echo "FAIL: .cursor/mcp.json should not exist for --agents=claude"; exit 1; }
 grep -qF '${env:' "${TARGET_CLAUDE}/.mcp.json" \
   && { echo "FAIL: .mcp.json still contains \${env:...} (Claude Code can't expand it)"; exit 1; }
-grep -qF '"command": "bash"' "${TARGET_CLAUDE}/.mcp.json" \
-  || { echo "FAIL: .mcp.json eversis-collections command is not bash"; exit 1; }
+# Vendored Claude Code: one direct docker entry, the same on every OS, with
+# no ${...} token (Claude Code expands those at config time) and no helper
+# file written next to it.
 node -e '
   const fs = require("fs");
-  const j = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
-  const e = j.mcpServers["eversis-collections"];
-  if (!e || e.command !== "bash" || !e.args || e.args[0] !== "-c") process.exit(1);
-  const locator = e.args[1] || "";
-  if (!locator.includes("$CLAUDE_PROJECT_DIR")) process.exit(2);
-  if (locator.includes("${CLAUDE_PROJECT_DIR")) process.exit(3);
+  const e = JSON.parse(fs.readFileSync(process.argv[1], "utf8")).mcpServers["eversis-collections"];
+  if (!e || e.command !== "docker") process.exit(1);
+  const args = ["compose", "-f", "vendor/agent-collections/docker-compose.yml", "run", "--rm", "-T", "eversis-collections"];
+  if (JSON.stringify(e.args) !== JSON.stringify(args)) process.exit(2);
+  if (!e.env || e.env.CONSUMER_PROJECT_ROOT !== "../..") process.exit(3);
+  if (JSON.stringify(e).includes("${")) process.exit(4);
 ' "${TARGET_CLAUDE}/.mcp.json" \
-  || { echo "FAIL: .mcp.json -c locator missing bare \$CLAUDE_PROJECT_DIR or still has \${CLAUDE_PROJECT_DIR"; exit 1; }
-grep -qF '${CLAUDE_PROJECT_DIR' "${TARGET_CLAUDE}/.mcp.json" \
-  && { echo "FAIL: .mcp.json still contains \${CLAUDE_PROJECT_DIR brace form"; exit 1; }
-[[ -f "${TARGET_CLAUDE}/scripts/run-eversis-collections-mcp.sh" ]] \
-  || { echo "FAIL: missing scripts/run-eversis-collections-mcp.sh for vendored Claude"; exit 1; }
-[[ -f "${TARGET_CLAUDE}/scripts/mcp-bash.cmd" ]] \
-  || { echo "FAIL: missing scripts/mcp-bash.cmd for vendored Claude"; exit 1; }
+  || { echo "FAIL: .mcp.json eversis-collections is not the direct docker entry with CONSUMER_PROJECT_ROOT=../.. and no \${...}"; exit 1; }
+[[ -e "${TARGET_CLAUDE}/scripts/run-eversis-collections-mcp.sh" ]] \
+  && { echo "FAIL: vendored Claude-only install wrote scripts/run-eversis-collections-mcp.sh"; exit 1; }
+[[ -e "${TARGET_CLAUDE}/scripts/mcp-bash.cmd" ]] \
+  && { echo "FAIL: vendored Claude install wrote scripts/mcp-bash.cmd"; exit 1; }
 grep -qF 'dist/index.js' "${TARGET_CLAUDE}/.mcp.json" \
   && { echo "FAIL: .mcp.json still references the pre-Docker dist/index.js entry"; exit 1; }
 grep -qF 'vendor/agent-collections/.ai/prompts/public/' "${TARGET_CLAUDE}/CLAUDE.md" \

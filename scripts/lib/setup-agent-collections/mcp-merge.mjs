@@ -17,12 +17,6 @@ const serverListPath = process.env.MCP_SERVER_LIST_PATH;
 // explicit --mcp-servers. Anything but "true" (incl. unset) keeps the
 // replace/prune behaviour that fresh installs and explicit refreshes rely on.
 const preserveExisting = process.env.MCP_PRESERVE_EXISTING === 'true';
-// The installer's platform decides the vendored Claude Code entry. Node's
-// process.platform gives the same answer as detect_os (win32 under Git Bash,
-// linux inside WSL). MCP_PLATFORM is a test seam so the tests can produce
-// either entry on any OS; only "win32" means Windows.
-const platform = process.env.MCP_PLATFORM || process.platform;
-const isWindows = platform === 'win32';
 
 function fail(msg) {
   console.error(`[mcp-merge] ${msg}`);
@@ -123,63 +117,35 @@ if (regenerateEversis) {
       type: 'stdio',
     };
   } else if (host === 'claude' && useRelative) {
-    // Vendored Claude: do not put ${CLAUDE_PROJECT_DIR:-.} in committed JSON —
-    // config-time ${VAR} expansion leaves it empty on the VS Code extension.
-    // Use bash -c with a bare $CLAUDE_PROJECT_DIR token (no braces) plus an
-    // upward walk so the spawn env / cwd can still find the wrapper script.
-    const locator = [
-      'if [ -n "$CLAUDE_PROJECT_DIR" ] && [ -f "$CLAUDE_PROJECT_DIR/scripts/run-eversis-collections-mcp.sh" ]; then',
-      'exec "$CLAUDE_PROJECT_DIR/scripts/run-eversis-collections-mcp.sh";',
-      'fi;',
-      'd="$PWD";',
-      'for _ in 1 2 3 4 5 6 7 8; do',
-      'if [ -f "$d/scripts/run-eversis-collections-mcp.sh" ] && [ -f "$d/vendor/agent-collections/docker-compose.yml" ]; then',
-      'exec "$d/scripts/run-eversis-collections-mcp.sh";',
-      'fi;',
-      'd="$(dirname "$d")";',
-      'done;',
-      'exit 1',
-    ].join(' ');
-    if (isWindows) {
-      // Windows: a bare "bash" on PATH is often the WSL relay
-      // (WindowsApps\bash.exe), which runs the default WSL distro instead of
-      // Git Bash, so the server never starts. The entry runs cmd, which calls
-      // the committed scripts\mcp-bash.cmd shim; the shim finds Git Bash and
-      // passes "-c <locator>" on unchanged, so the same locator runs on every
-      // OS. cmd expands %CLAUDE_PROJECT_DIR% when it parses the line; when the
-      // variable is not set it stays literal, the cd fails quietly (2>nul) and
-      // the spawn cwd is used. The guard prints a clear message when the shim
-      // is not in that folder; it holds only the message, never the locator,
-      // and the message has no ( ) & | < > ^ that would end it early.
-      // No element except the locator holds a space or a quote, so the
-      // spawner never quotes them. After the spawner quotes the locator, its
-      // &&, and every & | < > ^ in it, is inside the span cmd treats as
-      // quoted; the ( ) of $(dirname "$d") fall outside that span, but no
-      // ( ... ) block is open where the locator starts, so they cannot close
-      // one. The locator holds no % or !.
-      const notFound =
-        'eversis-collections: scripts\\mcp-bash.cmd not found in %CD% - open the project root or run setup-agent-collections.sh --upgrade --sync again';
-      picked['eversis-collections'] = {
-        command: 'cmd',
-        args: [
-          '/c',
-          'cd', '/d', '%CLAUDE_PROJECT_DIR%', '2>nul', '&',
-          '(if', 'not', 'exist', 'scripts\\mcp-bash.cmd', 'echo', ...notFound.split(' '), '1>&2)', '&',
-          'scripts\\mcp-bash.cmd', '-c', locator,
-        ],
-        type: 'stdio',
-      };
-      // Entry shape only — never config values.
-      console.error(
-        '[mcp-merge] claude: wrote the Windows entry (cmd /c scripts\\mcp-bash.cmd); macOS / Linux teammates need a local-scope eversis-collections entry',
-      );
-    } else {
-      picked['eversis-collections'] = {
-        command: 'bash',
-        args: ['-c', locator],
-        type: 'stdio',
-      };
-    }
+    // Vendored Claude: .mcp.json is committed and shared by teammates on
+    // Windows, macOS and Linux, so the entry must not depend on the OS of
+    // whoever ran the installer last. docker is a real executable on every
+    // OS (docker.exe on Windows), so calling it directly needs no shell: no
+    // bash resolved through PATH (on Windows often the WSL relay) and no cmd.
+    // - The relative -f is resolved by the docker process against its cwd,
+    //   which Claude Code sets to the project root; a session started in a
+    //   subfolder gets a Compose "no such file" error instead of a wrong mount.
+    // - Compose resolves the relative CONSUMER_PROJECT_ROOT against the folder
+    //   of the -f file (vendor/agent-collections/), so ../.. is the project
+    //   root whatever the cwd.
+    // - No ${...} token: Claude Code expands ${VAR} at config time, and on the
+    //   VS Code extension CLAUDE_PROJECT_DIR is empty there.
+    picked['eversis-collections'] = {
+      command: 'docker',
+      args: [
+        'compose',
+        '-f',
+        `vendor/agent-collections/${composeFile}`,
+        'run',
+        '--rm',
+        '-T',
+        'eversis-collections',
+      ],
+      type: 'stdio',
+      env: {
+        CONSUMER_PROJECT_ROOT: '../..',
+      },
+    };
   } else {
     let cmdPath;
     if (host === 'claude') {

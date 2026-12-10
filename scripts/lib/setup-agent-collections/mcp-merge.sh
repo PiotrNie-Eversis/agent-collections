@@ -76,8 +76,7 @@ _mcp_merge_host_fail() {
 
 # Prefer the checkout that is actually executing this installer. A vendored
 # submodule pin lags that checkout until the consumer bumps it.
-# $1 is the template file name under templates/ (default: the bash wrapper;
-# the Windows shim mcp-bash.cmd uses the same lookup order).
+# $1 is the template file name under templates/ (default: the bash wrapper).
 _resolve_wrapper_template() {
   local name="${1:-run-eversis-collections-mcp.sh}"
   local candidate=""
@@ -129,7 +128,6 @@ _merge_mcp_json_for_host() {
     MCP_TEMPLATE_PATH="$template_path" \
     MCP_SERVER_LIST_PATH="$server_list" \
     MCP_PRESERVE_EXISTING="${MCP_PRESERVE_EXISTING:-false}" \
-    MCP_PLATFORM="${MCP_PLATFORM:-}" \
     node "$merge_mjs"
   )" || { _mcp_merge_host_fail "$host" "Failed to build/merge ${mcp_file}."; return 1; }
 
@@ -149,44 +147,25 @@ _merge_mcp_json_for_host() {
     log_ok "Wrote ${mcp_file} (servers: ${MCP_SELECTED_IDS:-eversis-collections})"
   fi
 
-  # Vendored Claude: commit a BASH_SOURCE-based wrapper next to .mcp.json so
-  # the bash -c locator can exec a path that does not depend on cwd.
+  # Vendored Pi: commit a BASH_SOURCE-based wrapper next to .pi/mcp.json so
+  # the Pi bash -c locator can exec a path that does not depend on cwd.
+  # Vendored Claude Code calls docker directly from its .mcp.json entry and
+  # needs no helper file; copies already committed by a consumer are left as
+  # they are (never removed or overwritten here).
   # Submodule upgrades repoint COLLECTIONS_HOME at the pinned vendor tree,
   # which does not contain this template until that pin moves. The running
   # installer (INSTALLER_FRAMEWORK_HOME / this script's repo) does.
-  # Vendored Pi execs the same wrapper from its own bash -c locator.
-  if { [[ "$host" == "claude" ]] || [[ "$host" == "pi" ]]; } && [[ "$use_relative" == "true" ]]; then
+  if [[ "$host" == "pi" ]] && [[ "$use_relative" == "true" ]]; then
     local wrapper_src=""
     if ! wrapper_src="$(_resolve_wrapper_template)"; then
       _mcp_merge_host_fail "$host" "Wrapper template not found. Looked in INSTALLER_FRAMEWORK_HOME (${INSTALLER_FRAMEWORK_HOME:-unset}), the setup script tree, and COLLECTIONS_HOME (${COLLECTIONS_HOME})."
       return 1
     fi
-    if [[ "$host" == "pi" ]]; then
-      { mkdir -p "${TARGET_DIR}/scripts" \
-        && cp "$wrapper_src" "${TARGET_DIR}/scripts/run-eversis-collections-mcp.sh" \
-        && chmod +x "${TARGET_DIR}/scripts/run-eversis-collections-mcp.sh"; } \
-        || { _mcp_merge_host_fail "$host" "Cannot write ${TARGET_DIR}/scripts/run-eversis-collections-mcp.sh."; return 1; }
-    else
-      mkdir -p "${TARGET_DIR}/scripts"
-      cp "$wrapper_src" "${TARGET_DIR}/scripts/run-eversis-collections-mcp.sh"
-      chmod +x "${TARGET_DIR}/scripts/run-eversis-collections-mcp.sh"
-    fi
+    { mkdir -p "${TARGET_DIR}/scripts" \
+      && cp "$wrapper_src" "${TARGET_DIR}/scripts/run-eversis-collections-mcp.sh" \
+      && chmod +x "${TARGET_DIR}/scripts/run-eversis-collections-mcp.sh"; } \
+      || { _mcp_merge_host_fail "$host" "Cannot write ${TARGET_DIR}/scripts/run-eversis-collections-mcp.sh."; return 1; }
     log_ok "Wrote ${TARGET_DIR}/scripts/run-eversis-collections-mcp.sh"
-  fi
-
-  # Vendored Claude: also commit the Windows shim that the Windows entry runs
-  # (it finds Git Bash instead of the WSL bash relay on PATH). It is copied on
-  # every OS, so the committed file is already there when a Windows teammate
-  # runs Claude Code. Same template lookup as the wrapper. Pi does not use it.
-  if [[ "$host" == "claude" ]] && [[ "$use_relative" == "true" ]]; then
-    local shim_src=""
-    if ! shim_src="$(_resolve_wrapper_template mcp-bash.cmd)"; then
-      _mcp_merge_host_fail "$host" "Windows shim template mcp-bash.cmd not found. Looked in INSTALLER_FRAMEWORK_HOME (${INSTALLER_FRAMEWORK_HOME:-unset}), the setup script tree, and COLLECTIONS_HOME (${COLLECTIONS_HOME})."
-      return 1
-    fi
-    mkdir -p "${TARGET_DIR}/scripts"
-    cp "$shim_src" "${TARGET_DIR}/scripts/mcp-bash.cmd"
-    log_ok "Wrote ${TARGET_DIR}/scripts/mcp-bash.cmd"
   fi
   return 0
 }

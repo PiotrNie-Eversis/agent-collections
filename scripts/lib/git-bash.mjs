@@ -26,9 +26,9 @@
  * the working folder is never used. When nothing is found the caller stops
  * with gitBashRequiredMessage().
  *
- * Keep this order and the message wording in step with templates/mcp-bash.cmd,
- * the cmd shim that makes the same choice for the MCP server; the two must
- * change together (cmd cannot share this code).
+ * This module is the single place in this repository for the Git Bash lookup
+ * order and the "Git Bash required" message wording; a change to either
+ * belongs in this module's tests too.
  *
  * The bare MSYS bash (Git\usr\bin\bash.exe) does not add the Git tool folders
  * to PATH itself (the Git\bin\bash.exe wrapper does), so gitBashEnv() prepends

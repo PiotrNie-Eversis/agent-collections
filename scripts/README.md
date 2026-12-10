@@ -14,7 +14,7 @@ Consumer install / upgrade entry for **Agent Collections**.
 | `release-version.test.mjs` | Tests for the version step (`node --test scripts/release-version.test.mjs`; runs locally, not in CI) |
 | `release-to-master.test.sh` | Tests for the release script and `.githooks/pre-commit` |
 | `lib/release-paths.sh` | Reads `.release-exclude` (work-only paths) for the release script and hook |
-| `lib/git-bash.mjs` | Finds Git Bash on Windows for `release-master.mjs` and `pi-load-check.mjs`; same order as `templates/mcp-bash.cmd` (see "Git Bash on Windows" below) |
+| `lib/git-bash.mjs` | Finds Git Bash on Windows for `release-master.mjs` and `pi-load-check.mjs` (see "Git Bash on Windows" below) |
 | `check-release-tree.sh` | Fails when a commit carries `.release-exclude` paths (CI guard for `master`) |
 | `pi-load-check.mjs` | Pi load check: installs the framework for Pi into a temp project and fails when Pi does not load a generated prompt, skill or extension, or reports a `.pi/mcp.json` config error (`npm run pi:load-check`; details in [`adapters/pi/README.md`](../adapters/pi/README.md) "Load check") |
 | `pi-load-check.test.mjs` | Tests for the Pi load check (`node --test scripts/pi-load-check.test.mjs`; integration tests need `pi` on PATH) |
@@ -59,7 +59,7 @@ Consumer install / upgrade entry for **Agent Collections**.
   - **Reminder:** when the release has no version commit but `[Unreleased]` in `develop`'s `CHANGELOG.md` has entries, the script prints `release-master: reminder: …` naming `npm run release:version`. It never stops the release.
   - **Declined steps:** when you answer "no" to the `master` push or to a tag question, the script prints the commands to finish by hand.
 
-  **Git Bash on Windows.** On Windows, `release-master.mjs` and `pi-load-check.mjs` run their bash scripts in Git Bash found at fixed locations, in the same order as `templates/mcp-bash.cmd`: `CLAUDE_CODE_GIT_BASH_PATH`, the usual Git for Windows folders, then next to `git.exe` on `PATH`. They never use `bash` from `PATH`, which is often the WSL relay and runs the default WSL distro instead of Git Bash. Without Git for Windows they stop with a message that Git for Windows (Git Bash) is required and that `CLAUDE_CODE_GIT_BASH_PATH` can point to `bash.exe`. On macOS / Linux both still run `bash`.
+  **Git Bash on Windows.** On Windows, `release-master.mjs` and `pi-load-check.mjs` run their bash scripts in Git Bash found at fixed locations, in this order: `CLAUDE_CODE_GIT_BASH_PATH`, the usual Git for Windows folders, then next to `git.exe` on `PATH`. They never use `bash` from `PATH`, which is often the WSL relay and runs the default WSL distro instead of Git Bash. Without Git for Windows they stop with a message that Git for Windows (Git Bash) is required and that `CLAUDE_CODE_GIT_BASH_PATH` can point to `bash.exe`. On macOS / Linux both still run `bash`.
 
   **Cadence.** Every release to `master` whose copied commits add user-visible `[Unreleased]` entries gets a version: run `npm run release:version` first. Releases with internal changes only may go without one.
 
