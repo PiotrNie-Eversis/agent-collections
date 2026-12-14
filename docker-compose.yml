@@ -8,9 +8,10 @@
 # (docs/context/, .agent-collections/). Compose interpolates
 # CONSUMER_PROJECT_ROOT from the host process that runs `docker compose`
 # (set in the MCP entry written by mcp-merge.mjs: Cursor passes the IDE
-# folder; vendored Claude Code passes the relative ../.., which Compose
-# resolves against this file's folder, so it names the project root that
-# contains vendor/agent-collections/). Fallback
+# folder; vendored Claude Code and vendored Pi pass the relative ../..,
+# which Compose resolves against this file's folder, so it names the project
+# root that contains vendor/agent-collections/; local Pi passes the absolute
+# project root, because there this file lives outside the project). Fallback
 # ${PWD} is the compose-process cwd — often the vendor tree when `-f` points
 # at vendor/agent-collections/docker-compose.yml, so do not rely on PWD
 # alone. Inside the container, CONSUMER_PROJECT_ROOT=/workspace so

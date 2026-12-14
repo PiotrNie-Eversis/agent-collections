@@ -184,10 +184,12 @@ Tests (from the repository root): `node --test 'adapters/pi/*.test.mjs'` (unit t
 
 ## MCP
 
-The installer writes the `eversis-collections` server into `.pi/mcp.json` (`mcpServers` format, no `inputs`). Pi does not expand `${VAR}` in `command` / `args` and starts servers in the session directory, so the entry is a `bash -c` locator that walks up from `$PWD` to the nearest directory containing `.pi/` (the project root):
+The installer writes the `eversis-collections` server into `.pi/mcp.json` (`mcpServers` format, no `inputs`). Pi reads `.pi/mcp.json` only from the session folder (no walk-up to a parent folder), does not expand `${VAR}` in `command` / `args`, and spawns servers in the session folder without a shell. So the entry is a direct `docker` call, and Pi sessions must start in the project root:
 
-- **Vendored** (copy / submodule): execs `scripts/run-eversis-collections-mcp.sh` (copied for Pi).
-- **Local:** `docker compose -f "${AGENT_COLLECTIONS_HOME:-<framework path>}/docker-compose.yml" run --rm -T eversis-collections` with `CONSUMER_PROJECT_ROOT` set to the project root. The `${…}` default is evaluated by bash, not by Pi. When the framework path contains a character that would break that double-quoted default (`}`, `"`, `$`, a backtick or `\`), the script first assigns the path single-quoted to `ac_home='…'` and the default becomes `$ac_home`, so bash still receives the exact path.
+- **Vendored** (copy / submodule): the same entry as vendored Claude Code in `.mcp.json` — `"command": "docker"`, `"args": ["compose", "-f", "vendor/agent-collections/docker-compose.yml", "run", "--rm", "-T", "eversis-collections"]`, `"env": {"CONSUMER_PROJECT_ROOT": "../.."}`. It is identical on Windows, macOS and Linux.
+- **Local:** `docker compose -f <framework path>/docker-compose.yml run --rm -T eversis-collections`, with the resolved framework path in `-f` and the absolute project root in `env.CONSUMER_PROJECT_ROOT`. Pi expands `$` in `env`, so each `$` in the root is written as `$$`. In Git Bash on Windows both paths go through `cygpath -m` (`C:/...` form). `AGENT_COLLECTIONS_HOME` is not read at run time: re-run the installer after moving the framework. The file holds this machine's paths and should not be committed.
+
+The entry was checked on Pi 1.5.0 and newer; Pi 1.4.0 was not checked.
 
 Other selected catalog servers are copied as-is; the merge fails (as a Pi failure) if one still contains `${workspaceFolder}`, `${env:…}` or `CLAUDE_PROJECT_DIR` in `command` / `args`. Check the result with `pi mcp list`.
 

@@ -540,15 +540,20 @@ _assert_pi_tree() {
     || { echo "FAIL: ${label}: .piignore has no !.env.example line"; exit 1; }
   [[ -f "${target}/.pi/settings.json" ]] \
     || { echo "FAIL: ${label}: missing seeded .pi/settings.json"; exit 1; }
+  # Shell-free Pi entry: a direct docker compose call, never bash.
   node -e '
     const j = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8"));
     const e = j.mcpServers && j.mcpServers["eversis-collections"];
-    if (!e || e.command !== "bash" || !e.args || e.args[0] !== "-c") process.exit(1);
+    if (!e || e.command !== "docker" || !Array.isArray(e.args)) process.exit(1);
+    const a = e.args;
+    if (a.length !== 7 || a[0] !== "compose" || a[1] !== "-f" || typeof a[2] !== "string" || a[2] === "") process.exit(1);
+    if (JSON.stringify(a.slice(3)) !== JSON.stringify(["run", "--rm", "-T", "eversis-collections"])) process.exit(1);
+    if (!e.env || typeof e.env.CONSUMER_PROJECT_ROOT !== "string" || e.env.CONSUMER_PROJECT_ROOT === "") process.exit(1);
     if (j.inputs !== undefined) process.exit(2);
     const all = JSON.stringify(j);
-    if (all.includes("${workspaceFolder}") || all.includes("${env:") || all.includes("CLAUDE_PROJECT_DIR")) process.exit(3);
+    if (all.includes("${") || all.includes("CLAUDE_PROJECT_DIR")) process.exit(3);
   ' "${target}/.pi/mcp.json" \
-    || { echo "FAIL: ${label}: .pi/mcp.json missing or not the Pi bash -c shape"; exit 1; }
+    || { echo "FAIL: ${label}: .pi/mcp.json missing or not the shell-free docker compose shape"; exit 1; }
 }
 
 # PATH without the pi CLI (node, git and docker kept) — exercises the
@@ -584,8 +589,19 @@ grep -qF 'run `/reload` after a re-sync' "${TARGET_PI}/AGENTS.md" \
   || { echo "FAIL: (a) scaffolded AGENTS.md Pi notes miss the /reload step"; exit 1; }
 grep -qF 'vendor/agent-collections/.ai/prompts/public/eversis-implement.md' "${TARGET_PI}/.pi/prompts/eversis-implement.md" \
   || { echo "FAIL: (a) .pi/prompts SSOT pointer is not vendor-prefixed"; exit 1; }
-[[ -x "${TARGET_PI}/scripts/run-eversis-collections-mcp.sh" ]] \
-  || { echo "FAIL: (a) vendored Pi did not copy scripts/run-eversis-collections-mcp.sh"; exit 1; }
+node -e '
+  const e = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")).mcpServers["eversis-collections"];
+  const expected = {
+    command: "docker",
+    args: ["compose", "-f", "vendor/agent-collections/docker-compose.yml", "run", "--rm", "-T", "eversis-collections"],
+    type: "stdio",
+    env: { CONSUMER_PROJECT_ROOT: "../.." },
+  };
+  if (JSON.stringify(e) !== JSON.stringify(expected)) process.exit(1);
+' "${TARGET_PI}/.pi/mcp.json" \
+  || { echo "FAIL: (a) vendored Pi entry is not the vendored docker compose entry"; exit 1; }
+[[ -e "${TARGET_PI}/scripts/run-eversis-collections-mcp.sh" ]] \
+  && { echo "FAIL: (a) vendored Pi wrote scripts/run-eversis-collections-mcp.sh"; exit 1; }
 [[ -e "${TARGET_PI}/.cursor/commands" ]] && { echo "FAIL: (a) --agents=pi generated .cursor/commands/"; exit 1; }
 [[ -e "${TARGET_PI}/.cursor/skills" ]] && { echo "FAIL: (a) --agents=pi mirrored .cursor/skills/"; exit 1; }
 [[ -e "${TARGET_PI}/.cursor/mcp.json" ]] && { echo "FAIL: (a) --agents=pi wrote .cursor/mcp.json"; exit 1; }

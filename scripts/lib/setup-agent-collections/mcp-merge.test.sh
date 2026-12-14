@@ -3,8 +3,9 @@
 # Claude Code) and the Claude-native syntax transform in mcp-merge.mjs.
 # Covers the vendored Claude Code entry (one direct docker call, identical on
 # every OS) including a runtime start and Compose resolution of its paths.
-# Also covers the Pi host: .pi/mcp.json bash -c locator entries and
-# Pi failure isolation.
+# Also covers the Pi host: .pi/mcp.json entries are shell-free docker calls
+# (vendored: the same object as vendored Claude Code; local: absolute paths),
+# no helper file is written, and Pi failures are isolated.
 #
 # Usage (from repo root):
 #   bash scripts/lib/setup-agent-collections/mcp-merge.test.sh
@@ -13,7 +14,6 @@ set -euo pipefail
 
 LIB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "${LIB_DIR}/../../.." && pwd)"
-WRAPPER_TEMPLATE="${REPO_ROOT}/templates/run-eversis-collections-mcp.sh"
 
 PASS=0
 FAIL=0
@@ -45,12 +45,13 @@ _assert_docker_entry() {
   fi
 }
 
-# Asserts the vendored Claude Code entry in $1 is exactly the one shared by
-# every OS: a direct docker call with the project-relative -f and
+# Asserts the vendored entry in $1 (.mcp.json for Claude Code or .pi/mcp.json
+# for Pi; both hosts get the same object) is exactly the one shared by every
+# OS: a direct docker call with the project-relative -f and
 # CONSUMER_PROJECT_ROOT "../.." in env, no other keys, keys in the order the
 # installer writes them, and no ${...} token anywhere (Claude Code expands
-# those at config time).
-_assert_claude_vendored_entry() {
+# those at config time; Pi expands "$" in env values).
+_assert_vendored_entry() {
   local file="$1" label="$2"
   if node -e '
       const fs = require("fs");
@@ -68,16 +69,6 @@ _assert_claude_vendored_entry() {
     _pass "$label"
   else
     _fail "$label (shape check exit $?)"
-  fi
-}
-
-_assert_wrapper_script_copied() {
-  local target="$1" label="$2"
-  local copied="${target}/scripts/run-eversis-collections-mcp.sh"
-  if [[ -f "$copied" ]] && cmp -s "$WRAPPER_TEMPLATE" "$copied"; then
-    _pass "$label"
-  else
-    _fail "$label"
   fi
 }
 
@@ -190,7 +181,7 @@ mkdir -p "${TARGET_DIR}/scripts"
 echo keep > "${TARGET_DIR}/scripts/unrelated.sh"
 VENDOR_MODE="copy"
 merge_mcp_json
-_assert_claude_vendored_entry "${TARGET_DIR}/.mcp.json" \
+_assert_vendored_entry "${TARGET_DIR}/.mcp.json" \
   "claude+copy: eversis-collections is docker compose -f vendor/agent-collections/docker-compose.yml with env.CONSUMER_PROJECT_ROOT=../.."
 _assert_absent "${TARGET_DIR}/scripts/run-eversis-collections-mcp.sh" \
   "claude+copy does not write scripts/run-eversis-collections-mcp.sh"
@@ -211,7 +202,7 @@ printf '@echo off\r\nrem old shim\r\n' > "${TARGET_DIR}/scripts/mcp-bash.cmd"
 _helpers_before="$(mktemp -d)"
 cp "${TARGET_DIR}/scripts/run-eversis-collections-mcp.sh" "${TARGET_DIR}/scripts/mcp-bash.cmd" "$_helpers_before/"
 merge_mcp_json
-_assert_claude_vendored_entry "${TARGET_DIR}/.mcp.json" \
+_assert_vendored_entry "${TARGET_DIR}/.mcp.json" \
   "claude+copy with old helper files on disk still writes the direct docker entry"
 if cmp -s "${_helpers_before}/run-eversis-collections-mcp.sh" "${TARGET_DIR}/scripts/run-eversis-collections-mcp.sh" \
   && cmp -s "${_helpers_before}/mcp-bash.cmd" "${TARGET_DIR}/scripts/mcp-bash.cmd"; then
@@ -219,26 +210,44 @@ if cmp -s "${_helpers_before}/run-eversis-collections-mcp.sh" "${TARGET_DIR}/scr
 else
   _fail "claude+copy leaves an existing scripts/run-eversis-collections-mcp.sh and scripts/mcp-bash.cmd byte-identical"
 fi
-rm -rf "$_helpers_before"
+# The same for Pi: claude,pi + copy writes both vendored entries and leaves
+# the old helper files byte-identical (Pi needs no helper file either).
+rm -rf "${TARGET_DIR}/.mcp.json" "${TARGET_DIR}/.pi"
+SELECTED_AGENTS="claude,pi"
+PI_STAGE_FAILED="false"
+merge_mcp_json
+_assert_vendored_entry "${TARGET_DIR}/.pi/mcp.json" \
+  "claude,pi+copy with old helper files on disk writes the vendored Pi entry"
+if [[ "$PI_STAGE_FAILED" == "false" ]] \
+  && cmp -s "${_helpers_before}/run-eversis-collections-mcp.sh" "${TARGET_DIR}/scripts/run-eversis-collections-mcp.sh" \
+  && cmp -s "${_helpers_before}/mcp-bash.cmd" "${TARGET_DIR}/scripts/mcp-bash.cmd"; then
+  _pass "existing wrapper left byte-identical for Pi: claude,pi+copy keeps scripts/run-eversis-collections-mcp.sh and scripts/mcp-bash.cmd as they were"
+else
+  _fail "existing wrapper left byte-identical for Pi: claude,pi+copy keeps scripts/run-eversis-collections-mcp.sh and scripts/mcp-bash.cmd as they were"
+fi
+rm -rf "$_helpers_before" "${TARGET_DIR}/.pi"
+SELECTED_AGENTS="claude"
 unset _helpers_before
 
 # Case 3b: claude + vendored (submodule) — same entry, same files.
 rm -rf "${TARGET_DIR}/.cursor" "${TARGET_DIR}/.mcp.json" "${TARGET_DIR}/scripts"
 VENDOR_MODE="submodule"
 merge_mcp_json
-_assert_claude_vendored_entry "${TARGET_DIR}/.mcp.json" \
+_assert_vendored_entry "${TARGET_DIR}/.mcp.json" \
   "claude+submodule: eversis-collections is the same direct docker entry"
 _assert_absent "${TARGET_DIR}/scripts/run-eversis-collections-mcp.sh" \
   "claude+submodule does not write scripts/run-eversis-collections-mcp.sh"
 _assert_absent "${TARGET_DIR}/scripts/mcp-bash.cmd" \
   "claude+submodule does not write scripts/mcp-bash.cmd"
 
-# Case 3c: the same entry for every installer platform. The code reads no
-# platform; MCP_PLATFORM is exported here only to prove that a value left in
-# the environment changes nothing.
+# Case 3c: the same entries for every installer platform, for Claude Code and
+# Pi. The code reads no platform; MCP_PLATFORM is exported here only to prove
+# that a value left in the environment changes nothing.
 _platform_runs="$(mktemp -d)"
+SELECTED_AGENTS="claude,pi"
+PI_STAGE_FAILED="false"
 for _platform in win32 linux unset; do
-  rm -rf "${TARGET_DIR}/.mcp.json" "${TARGET_DIR}/scripts"
+  rm -rf "${TARGET_DIR}/.mcp.json" "${TARGET_DIR}/.pi" "${TARGET_DIR}/scripts"
   if [[ "$_platform" == "unset" ]]; then
     unset MCP_PLATFORM
   else
@@ -247,6 +256,7 @@ for _platform in win32 linux unset; do
   _platform_log="$(merge_mcp_json 2>&1 >/dev/null)"
   unset MCP_PLATFORM
   cp "${TARGET_DIR}/.mcp.json" "${_platform_runs}/${_platform}.mcp.json"
+  cp "${TARGET_DIR}/.pi/mcp.json" "${_platform_runs}/${_platform}.pi.mcp.json"
   printf '%s\n' "$_platform_log" > "${_platform_runs}/${_platform}.log"
 done
 if cmp -s "${_platform_runs}/win32.mcp.json" "${_platform_runs}/linux.mcp.json" \
@@ -255,8 +265,27 @@ if cmp -s "${_platform_runs}/win32.mcp.json" "${_platform_runs}/linux.mcp.json" 
 else
   _fail "platform independence: .mcp.json is byte-identical with MCP_PLATFORM=win32, MCP_PLATFORM=linux and unset"
 fi
-_assert_claude_vendored_entry "${_platform_runs}/win32.mcp.json" \
+_assert_vendored_entry "${_platform_runs}/win32.mcp.json" \
   "platform independence: the run with MCP_PLATFORM=win32 writes the direct docker entry"
+if cmp -s "${_platform_runs}/win32.pi.mcp.json" "${_platform_runs}/linux.pi.mcp.json" \
+  && cmp -s "${_platform_runs}/linux.pi.mcp.json" "${_platform_runs}/unset.pi.mcp.json"; then
+  _pass "platform independence: .pi/mcp.json is byte-identical with MCP_PLATFORM=win32, MCP_PLATFORM=linux and unset"
+else
+  _fail "platform independence: .pi/mcp.json is byte-identical with MCP_PLATFORM=win32, MCP_PLATFORM=linux and unset"
+fi
+_assert_vendored_entry "${_platform_runs}/win32.pi.mcp.json" \
+  "platform independence: the Pi run with MCP_PLATFORM=win32 writes the vendored entry"
+if [[ "$PI_STAGE_FAILED" == "false" ]] && node -e '
+    const fs = require("fs");
+    const [claudeFile, piFile] = process.argv.slice(1);
+    const c = JSON.parse(fs.readFileSync(claudeFile, "utf8")).mcpServers["eversis-collections"];
+    const p = JSON.parse(fs.readFileSync(piFile, "utf8")).mcpServers["eversis-collections"];
+    if (!c || JSON.stringify(c) !== JSON.stringify(p)) process.exit(1);
+  ' "${_platform_runs}/unset.mcp.json" "${_platform_runs}/unset.pi.mcp.json"; then
+  _pass "vendored Pi equals vendored Claude: the .pi/mcp.json entry is the .mcp.json entry"
+else
+  _fail "vendored Pi equals vendored Claude: the .pi/mcp.json entry is the .mcp.json entry"
+fi
 if ! grep -q 'process\.platform\|MCP_PLATFORM' "${LIB_DIR}/mcp-merge.mjs" "${LIB_DIR}/mcp-merge.sh"; then
   _pass "platform independence: mcp-merge.mjs and mcp-merge.sh read no process.platform or MCP_PLATFORM"
 else
@@ -268,7 +297,8 @@ else
   cat "${_platform_runs}"/*.log
   _fail "vendored Claude merge prints no Windows-entry or local-scope note on stderr"
 fi
-rm -rf "$_platform_runs"
+rm -rf "$_platform_runs" "${TARGET_DIR}/.pi"
+SELECTED_AGENTS="claude"
 unset _platform_runs _platform _platform_log
 
 # Case 4: both agents selected together — independent, non-interfering outputs.
@@ -297,31 +327,38 @@ merge_mcp_json
 _assert_docker_entry "${TARGET_DIR}/.cursor/mcp.json" '${workspaceFolder}/vendor/agent-collections/docker-compose.yml' \
   '${workspaceFolder}' \
   "cursor,claude+copy keeps Cursor on docker + \${workspaceFolder}"
-_assert_claude_vendored_entry "${TARGET_DIR}/.mcp.json" \
+_assert_vendored_entry "${TARGET_DIR}/.mcp.json" \
   "cursor,claude+copy puts Claude on the direct docker entry"
 _assert_absent "${TARGET_DIR}/scripts/run-eversis-collections-mcp.sh" \
   "cursor,claude+copy writes no wrapper script"
 
-# Case 4c: submodule pin without the wrapper template (COLLECTIONS_HOME is
-# only the pin). Claude needs no template, so the merge must not fail.
+# Case 4c: stale submodule pin whose templates/ holds only mcp.json
+# (COLLECTIONS_HOME is only the pin). Neither Claude Code nor Pi needs a helper
+# template, so the merge must not fail and the Pi stage must not fail.
 _pinned="$(mktemp -d)"
 mkdir -p "${_pinned}/templates"
 cp "${REPO_ROOT}/templates/mcp.json" "${_pinned}/templates/mcp.json"
 _saved_home="$COLLECTIONS_HOME"
 COLLECTIONS_HOME="$_pinned"
-rm -rf "${TARGET_DIR}/.cursor" "${TARGET_DIR}/.mcp.json" "${TARGET_DIR}/scripts"
-SELECTED_AGENTS="claude"
+rm -rf "${TARGET_DIR}/.cursor" "${TARGET_DIR}/.mcp.json" "${TARGET_DIR}/.pi" "${TARGET_DIR}/scripts"
+SELECTED_AGENTS="claude,pi"
 VENDOR_MODE="submodule"
+PI_STAGE_FAILED="false"
 unset MCP_SELECTED_IDS
-if ( merge_mcp_json ) >/dev/null 2>&1; then
-  _assert_claude_vendored_entry "${TARGET_DIR}/.mcp.json" \
-    "claude+submodule with a stale pin (no templates in the pin) still writes the direct docker entry"
+# Subshell: a Claude failure would die; the Pi flag is printed from inside.
+if _pi_flag="$( { merge_mcp_json && echo "$PI_STAGE_FAILED"; } 2>/dev/null | tail -n 1 )" \
+  && [[ "$_pi_flag" == "false" ]]; then
+  _assert_vendored_entry "${TARGET_DIR}/.mcp.json" \
+    "claude+submodule with a stale pin (only templates/mcp.json in the pin) still writes the direct docker entry"
+  _assert_vendored_entry "${TARGET_DIR}/.pi/mcp.json" \
+    "pi+submodule with a stale pin (only templates/mcp.json in the pin) writes the vendored entry"
 else
-  _fail "claude+submodule with a stale pin (no templates in the pin) does not fail the merge"
+  _fail "claude,pi+submodule with a stale pin (only templates/mcp.json in the pin) does not fail the merge or the Pi stage"
 fi
 COLLECTIONS_HOME="$_saved_home"
-rm -rf "$_pinned"
-unset _pinned _saved_home
+rm -rf "$_pinned" "${TARGET_DIR}/.pi"
+SELECTED_AGENTS="claude"
+unset _pinned _saved_home _pi_flag
 
 # Case 5: AWS API pins MCP Python SDK < 2; AWS docs requires SDK 2 (do not pin).
 rm -rf "${TARGET_DIR}/.cursor" "${TARGET_DIR}/.mcp.json"
@@ -632,7 +669,7 @@ unset MCP_PRESERVE_EXISTING _preserve_before _preserve_log
 # The vendored Claude entry is the same on every OS, so these cases need no
 # platform toggle.
 
-# Case V1: preserve mode (upgrade) — an older bash -c locator entry and an
+# Case V1: preserve mode (upgrade) — an older bash -c entry and an
 # older Windows cmd entry are each regenerated to the direct docker entry;
 # other entries are kept and the selected id is added.
 _old_entries="$(mktemp -d)"
@@ -668,7 +705,7 @@ for _old in bash cmd; do
   rm -rf "${TARGET_DIR}/.cursor" "${TARGET_DIR}/.mcp.json" "${TARGET_DIR}/scripts"
   cp "${_old_entries}/${_old}.mcp.json" "${TARGET_DIR}/.mcp.json"
   merge_mcp_json 2>/dev/null
-  _assert_claude_vendored_entry "${TARGET_DIR}/.mcp.json" \
+  _assert_vendored_entry "${TARGET_DIR}/.mcp.json" \
     "preserve: an older ${_old} entry is regenerated to the direct docker entry"
   if node -e '
       const j = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")).mcpServers;
@@ -680,38 +717,70 @@ for _old in bash cmd; do
     _fail "preserve from an older ${_old} entry: my-private-server kept, selected id added"
   fi
 done
-rm -rf "$_old_entries"
+# The same upgrade for Pi: the old vendored .pi/mcp.json entry (a bash -c
+# script that walked up to .pi/ and exec'd the committed wrapper) is
+# regenerated to the vendored docker entry.
+cat > "${_old_entries}/pi.mcp.json" <<'JSON'
+{
+  "mcpServers": {
+    "eversis-collections": {
+      "command": "bash",
+      "args": ["-c", "d=\"$PWD\"; while [ \"$d\" != \"/\" ] && [ ! -d \"$d/.pi\" ]; do d=\"$(dirname \"$d\")\"; done; if [ ! -d \"$d/.pi\" ]; then echo \"eversis-collections: no .pi/ directory above $PWD\" >&2; exit 1; fi; if [ ! -f \"$d/scripts/run-eversis-collections-mcp.sh\" ]; then echo \"eversis-collections: missing $d/scripts/run-eversis-collections-mcp.sh\" >&2; exit 1; fi; exec \"$d/scripts/run-eversis-collections-mcp.sh\""],
+      "type": "stdio"
+    },
+    "my-private-server": { "command": "node", "args": ["./tools/mcp.js"] }
+  }
+}
+JSON
+rm -rf "${TARGET_DIR}/.mcp.json" "${TARGET_DIR}/.pi" "${TARGET_DIR}/scripts"
+mkdir -p "${TARGET_DIR}/.pi"
+cp "${_old_entries}/pi.mcp.json" "${TARGET_DIR}/.pi/mcp.json"
+SELECTED_AGENTS="pi"
+PI_STAGE_FAILED="false"
+merge_mcp_json 2>/dev/null
+_assert_vendored_entry "${TARGET_DIR}/.pi/mcp.json" \
+  "preserve mode regenerates the old Pi bash -c entry to the vendored docker entry"
+if [[ "$PI_STAGE_FAILED" == "false" ]] && node -e '
+    const j = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")).mcpServers;
+    if (JSON.stringify(j["my-private-server"]) !== JSON.stringify({ command: "node", args: ["./tools/mcp.js"] })) process.exit(1);
+    if (!j.context7) process.exit(1);
+  ' "${TARGET_DIR}/.pi/mcp.json"; then
+  _pass "preserve from the old Pi bash -c entry: my-private-server kept, selected id added"
+else
+  _fail "preserve from the old Pi bash -c entry: my-private-server kept, selected id added"
+fi
+rm -rf "$_old_entries" "${TARGET_DIR}/.pi"
+SELECTED_AGENTS="claude"
 unset _old_entries _old MCP_SELECTED_IDS MCP_PRESERVE_EXISTING
 
-# Case V2: pi + claude + copy — the Pi entry keeps its bash -c locator and
-# the wrapper is copied because Pi execs it; Claude gets the direct entry.
+# Case V2: pi + claude + copy — both hosts get the same direct docker entry
+# and no helper file is written.
 rm -rf "${TARGET_DIR}/.cursor" "${TARGET_DIR}/.mcp.json" "${TARGET_DIR}/.pi" "${TARGET_DIR}/scripts"
 SELECTED_AGENTS="claude,pi"
 VENDOR_MODE="copy"
 PI_STAGE_FAILED="false"
 merge_mcp_json
-_assert_claude_vendored_entry "${TARGET_DIR}/.mcp.json" \
+_assert_vendored_entry "${TARGET_DIR}/.mcp.json" \
   "claude,pi+copy: Claude gets the direct docker entry"
-if [[ "$PI_STAGE_FAILED" == "false" ]] && node -e '
-    const e = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")).mcpServers["eversis-collections"];
-    if (!e || e.command !== "bash" || e.args[0] !== "-c") process.exit(1);
-    if (!e.args[1].includes("exec \"$d/scripts/run-eversis-collections-mcp.sh\"")) process.exit(1);
-  ' "${TARGET_DIR}/.pi/mcp.json"; then
-  _pass "claude,pi+copy: Pi entry stays the bash -c locator that execs the wrapper"
+if [[ "$PI_STAGE_FAILED" == "false" ]]; then
+  _assert_vendored_entry "${TARGET_DIR}/.pi/mcp.json" \
+    "claude,pi+copy: vendored Pi equals vendored Claude (the same direct docker entry)"
 else
-  _fail "claude,pi+copy: Pi entry stays the bash -c locator that execs the wrapper"
+  _fail "claude,pi+copy: the Pi stage does not fail"
 fi
-_assert_wrapper_script_copied "$TARGET_DIR" \
-  "claude,pi+copy copies run-eversis-collections-mcp.sh for Pi"
+_assert_absent "${TARGET_DIR}/scripts/run-eversis-collections-mcp.sh" \
+  "claude,pi+copy does not write scripts/run-eversis-collections-mcp.sh"
 _assert_absent "${TARGET_DIR}/scripts/mcp-bash.cmd" \
   "claude,pi+copy does not write scripts/mcp-bash.cmd"
 
-# Case V3: pi-only + copy — wrapper copied, no shim.
+# Case V3: pi-only + copy — the vendored entry, no helper file.
 rm -rf "${TARGET_DIR}/.mcp.json" "${TARGET_DIR}/.pi" "${TARGET_DIR}/scripts"
 SELECTED_AGENTS="pi"
 merge_mcp_json
-_assert_wrapper_script_copied "$TARGET_DIR" \
-  "pi-only+copy copies run-eversis-collections-mcp.sh"
+_assert_vendored_entry "${TARGET_DIR}/.pi/mcp.json" \
+  "pi-only+copy: vendored Pi entry is the direct docker entry"
+_assert_absent "${TARGET_DIR}/scripts/run-eversis-collections-mcp.sh" \
+  "pi-only+copy does not write scripts/run-eversis-collections-mcp.sh"
 _assert_absent "${TARGET_DIR}/scripts/mcp-bash.cmd" \
   "pi-only+copy does not write scripts/mcp-bash.cmd"
 
@@ -740,9 +809,12 @@ _assert_docker_entry "${TARGET_DIR}/.cursor/mcp.json" '${workspaceFolder}/vendor
 # Case V5: runtime — start the merged entry the way an MCP client does (no
 # shell, argv only, its env added, cwd = project root) with a fake docker
 # first on PATH that logs its argv, physical cwd and CONSUMER_PROJECT_ROOT.
-rm -rf "${TARGET_DIR}/.cursor" "${TARGET_DIR}/.mcp.json" "${TARGET_DIR}/scripts"
-SELECTED_AGENTS="claude"
+# Both the Claude Code entry and the Pi entry are started: Pi also spawns
+# without a shell, in the project root, with the entry env over its own.
+rm -rf "${TARGET_DIR}/.cursor" "${TARGET_DIR}/.mcp.json" "${TARGET_DIR}/.pi" "${TARGET_DIR}/scripts"
+SELECTED_AGENTS="claude,pi"
 VENDOR_MODE="copy"
+PI_STAGE_FAILED="false"
 merge_mcp_json
 _run_root="$(mktemp -d)"
 _fake_bin="$(mktemp -d)"
@@ -765,27 +837,33 @@ chmod +x "${_fake_bin}/docker"
 _node_platform="$(node -p process.platform)"
 if [[ "$_node_platform" == "win32" ]]; then
   echo "  skipped: runtime fake-docker spawn (Node on Windows cannot spawn the extensionless bash stub)"
-elif node -e '
-    const fs = require("fs");
-    const { spawnSync } = require("child_process");
-    const [file, root, fakeBin, log] = process.argv.slice(1);
-    const e = JSON.parse(fs.readFileSync(file, "utf8")).mcpServers["eversis-collections"];
-    const env = { ...process.env, ...e.env, PATH: fakeBin + ":" + process.env.PATH, FAKE_DOCKER_LOG: log };
-    delete env.CLAUDE_PROJECT_DIR;
-    const r = spawnSync(e.command, e.args, { cwd: root, env, shell: false, stdio: "inherit" });
-    process.exit(r.status === 0 ? 0 : 1);
-  ' "${TARGET_DIR}/.mcp.json" "$_run_root" "$_fake_bin" "${_fake_bin}/docker.log"; then
+else
   _expected_log="$(printf 'arg=%s\n' compose -f vendor/agent-collections/docker-compose.yml run --rm -T eversis-collections
     printf 'cwd=%s\n' "$(cd "$_run_root" && pwd -P)"
     printf 'root=../..\n')"
-  if [[ "$(cat "${_fake_bin}/docker.log")" == "$_expected_log" ]]; then
-    _pass "runtime: the entry starts docker without a shell with the seven args, cwd = project root, CONSUMER_PROJECT_ROOT=../.."
-  else
-    cat "${_fake_bin}/docker.log"
-    _fail "runtime: the entry starts docker without a shell with the seven args, cwd = project root, CONSUMER_PROJECT_ROOT=../.."
-  fi
-else
-  _fail "runtime: the entry starts the fake docker from the project root"
+  for _host_file in .mcp.json .pi/mcp.json; do
+    rm -f "${_fake_bin}/docker.log"
+    if node -e '
+        const fs = require("fs");
+        const { spawnSync } = require("child_process");
+        const [file, root, fakeBin, log] = process.argv.slice(1);
+        const e = JSON.parse(fs.readFileSync(file, "utf8")).mcpServers["eversis-collections"];
+        const env = { ...process.env, ...e.env, PATH: fakeBin + ":" + process.env.PATH, FAKE_DOCKER_LOG: log };
+        delete env.CLAUDE_PROJECT_DIR;
+        delete env.AGENT_COLLECTIONS_HOME;
+        const r = spawnSync(e.command, e.args, { cwd: root, env, shell: false, stdio: "inherit" });
+        process.exit(r.status === 0 ? 0 : 1);
+      ' "${TARGET_DIR}/${_host_file}" "$_run_root" "$_fake_bin" "${_fake_bin}/docker.log"; then
+      if [[ "$(cat "${_fake_bin}/docker.log")" == "$_expected_log" ]]; then
+        _pass "runtime (${_host_file}): the entry starts docker without a shell with the seven args, cwd = project root, CONSUMER_PROJECT_ROOT=../.."
+      else
+        cat "${_fake_bin}/docker.log"
+        _fail "runtime (${_host_file}): the entry starts docker without a shell with the seven args, cwd = project root, CONSUMER_PROJECT_ROOT=../.."
+      fi
+    else
+      _fail "runtime (${_host_file}): the entry starts the fake docker from the project root"
+    fi
+  done
 fi
 
 # Case V6: Compose resolution with the real Docker CLI — Compose resolves the
@@ -823,46 +901,98 @@ fi
 rm -rf "$_run_root" "$_fake_bin" "${TARGET_DIR}/.mcp.json" "${TARGET_DIR}/scripts" "${TARGET_DIR}/.pi"
 PI_STAGE_FAILED="false"
 SELECTED_AGENTS="cursor"
-unset _run_root _fake_bin _expected_log _compose_json _compose_rc _node_platform
+unset _run_root _fake_bin _expected_log _compose_json _compose_rc _node_platform _host_file
 
 # --- Pi host ----------------------------------------------------------------
-# Asserts the Pi eversis-collections entry is a bash -c locator that walks up
-# to the nearest .pi/ and that the file has no inputs and no host variable Pi
-# cannot expand in any command / args value.
+# Asserts the Pi eversis-collections entry is a shell-free docker call and that
+# the file has no inputs and no host variable Pi cannot expand in any command /
+# args value. mode "vendored": exactly the vendored object (the one Claude Code
+# gets). mode "local": exactly
+#   { command: "docker", args: [compose, -f, <home>/docker-compose.yml, run,
+#     --rm, -T, eversis-collections], type: "stdio",
+#     env: { CONSUMER_PROJECT_ROOT: <root> } }
+# with <home> = $4 (default REPO_ROOT) and <root> = $5 (default TARGET_DIR as
+# passed to the merge).
 _assert_pi_mcp_shape() {
-  local file="$1" mode="$2" label="$3"
+  local file="$1" mode="$2" label="$3" home="${4:-$REPO_ROOT}" root="${5:-$TARGET_DIR}"
   if node -e '
       const fs = require("fs");
-      const [file, mode, home] = process.argv.slice(1);
+      const [file, mode, home, root] = process.argv.slice(1);
       const j = JSON.parse(fs.readFileSync(file, "utf8"));
       if (j.inputs !== undefined) process.exit(1);
       const e = j.mcpServers["eversis-collections"];
-      if (!e || e.command !== "bash" || !Array.isArray(e.args) || e.args[0] !== "-c") process.exit(2);
-      if (e.type !== "stdio" || e.env !== undefined) process.exit(3);
-      const script = e.args[1] || "";
-      if (!script.includes("[ ! -d \"$d/.pi\" ]")) process.exit(4);
-      if (mode === "vendored") {
-        if (!script.includes("exec \"$d/scripts/run-eversis-collections-mcp.sh\"")) process.exit(5);
-        if (script.includes("${")) process.exit(6);
-      } else {
-        if (!script.includes("CONSUMER_PROJECT_ROOT=\"$d\" exec docker compose -f \"${AGENT_COLLECTIONS_HOME:-" + home + "}/docker-compose.yml\" run --rm -T eversis-collections")) process.exit(7);
-      }
-      for (const [id, cfg] of Object.entries(j.mcpServers)) {
+      if (!e || e.command === "bash") process.exit(2);
+      const expected = mode === "vendored"
+        ? {
+            command: "docker",
+            args: ["compose", "-f", "vendor/agent-collections/docker-compose.yml", "run", "--rm", "-T", "eversis-collections"],
+            type: "stdio",
+            env: { CONSUMER_PROJECT_ROOT: "../.." },
+          }
+        : {
+            command: "docker",
+            args: ["compose", "-f", home + "/docker-compose.yml", "run", "--rm", "-T", "eversis-collections"],
+            type: "stdio",
+            env: { CONSUMER_PROJECT_ROOT: root },
+          };
+      if (JSON.stringify(e) !== JSON.stringify(expected)) process.exit(3);
+      if (e.cwd !== undefined) process.exit(4);
+      for (const [, cfg] of Object.entries(j.mcpServers)) {
+        if (cfg.command === "bash") process.exit(5);
         const vals = [cfg.command, ...(cfg.args || [])].filter((v) => typeof v === "string");
-        for (let v of vals) {
-          if (id === "eversis-collections") v = v.replace(/\$\{AGENT_COLLECTIONS_HOME:-[^}]*\}/g, "");
-          if (v.includes("${workspaceFolder}") || v.includes("${env:") || v.includes("CLAUDE_PROJECT_DIR") || v.includes("${")) process.exit(8);
+        for (const v of vals) {
+          if (v.includes("${") || v.includes("CLAUDE_PROJECT_DIR")) process.exit(6);
         }
       }
-    ' "$file" "$mode" "$REPO_ROOT"; then
+    ' "$file" "$mode" "$home" "$root"; then
     _pass "$label"
   else
     _fail "$label (shape check exit $?)"
   fi
 }
 
-# Case 7: pi + vendored (copy) — locator execs the committed wrapper; only
-# .pi/mcp.json is written; other catalog servers copied as-is.
+# A fake docker that writes its argv (one per line), physical cwd and
+# CONSUMER_PROJECT_ROOT to $FAKE_DOCKER_LOG.
+_make_pi_fake_docker() {
+  local bin="$1"
+  cat > "${bin}/docker" <<'STUB'
+#!/usr/bin/env bash
+{
+  for a in "$@"; do printf 'arg=%s\n' "$a"; done
+  printf 'cwd=%s\n' "$(pwd -P)"
+  printf 'root=%s\n' "${CONSUMER_PROJECT_ROOT:-<unset>}"
+} > "$FAKE_DOCKER_LOG"
+STUB
+  chmod +x "${bin}/docker"
+}
+
+# Starts the Pi eversis-collections entry in $1 the way Pi does: no shell,
+# cwd = project root ($2), entry env merged over the environment, with a fake
+# docker ($3) first on PATH. Extra NAME=VALUE pairs after $4 (the log file) are
+# added to the environment before the entry env. Exit 0 when docker ran.
+_spawn_pi_entry() {
+  local file="$1" root="$2" fake_bin="$3" log="$4"
+  shift 4
+  node -e '
+      const fs = require("fs");
+      const { spawnSync } = require("child_process");
+      const [file, root, fakeBin, log, ...extra] = process.argv.slice(1);
+      const e = JSON.parse(fs.readFileSync(file, "utf8")).mcpServers["eversis-collections"];
+      const base = { ...process.env };
+      delete base.AGENT_COLLECTIONS_HOME;
+      delete base.CLAUDE_PROJECT_DIR;
+      for (const kv of extra) {
+        const i = kv.indexOf("=");
+        base[kv.slice(0, i)] = kv.slice(i + 1);
+      }
+      const env = { ...base, ...e.env, PATH: fakeBin + ":" + process.env.PATH, FAKE_DOCKER_LOG: log };
+      const r = spawnSync(e.command, e.args, { cwd: root, env, shell: false, stdio: "inherit" });
+      process.exit(r.status === 0 ? 0 : 1);
+    ' "$file" "$root" "$fake_bin" "$log" "$@"
+}
+
+# Case 7: pi + vendored (copy) — the vendored docker entry; only .pi/mcp.json
+# is written; other catalog servers copied as-is.
 rm -rf "${TARGET_DIR}/.cursor" "${TARGET_DIR}/.mcp.json" "${TARGET_DIR}/.pi" "${TARGET_DIR}/scripts"
 SELECTED_AGENTS="pi"
 VENDOR_MODE="copy"
@@ -875,9 +1005,9 @@ else
   _fail "pi-only writes only .pi/mcp.json"
 fi
 _assert_pi_mcp_shape "${TARGET_DIR}/.pi/mcp.json" vendored \
-  "pi+copy: eversis-collections is a bash -c .pi/ walk-up locator exec'ing the wrapper; no inputs, no host variables"
-_assert_wrapper_script_copied "$TARGET_DIR" \
-  "pi+copy copies run-eversis-collections-mcp.sh matching the template"
+  "pi+copy: eversis-collections is the vendored docker entry; no bash, no inputs, no host variables"
+_assert_absent "${TARGET_DIR}/scripts/run-eversis-collections-mcp.sh" \
+  "pi+copy does not write scripts/run-eversis-collections-mcp.sh"
 if node -e '
     const fs = require("fs");
     const j = JSON.parse(fs.readFileSync(process.argv[1], "utf8")).mcpServers;
@@ -889,51 +1019,50 @@ if node -e '
 else
   _fail "pi: other catalog servers are copied as-is from the template"
 fi
-# The locator finds the project root from a subdirectory (Pi spawns stdio
-# servers in the session directory). A stub wrapper prints its own location.
-mkdir -p "${TARGET_DIR}/src/deep/dir"
-printf '#!/usr/bin/env bash\necho "wrapper:$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"\n' \
-  > "${TARGET_DIR}/scripts/run-eversis-collections-mcp.sh"
-_pi_locator="$(node -e 'console.log(JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")).mcpServers["eversis-collections"].args[1])' "${TARGET_DIR}/.pi/mcp.json")"
-_pi_out="$(cd "${TARGET_DIR}/src/deep/dir" && bash -c "$_pi_locator" 2>&1)" || true
-if [[ "$_pi_out" == "wrapper:$(cd "$TARGET_DIR" && pwd)" ]]; then
-  _pass "pi vendored locator walks up from a subdirectory to the .pi/ project root"
-else
-  echo "    got: ${_pi_out}"
-  _fail "pi vendored locator walks up from a subdirectory to the .pi/ project root"
-fi
 
 # Case 7b: pi + local mode — docker compose with the resolved framework path
-# as the bash default and CONSUMER_PROJECT_ROOT from the .pi/ walk-up.
+# and the absolute project root, both written in literally. Started the way Pi
+# does, an AGENT_COLLECTIONS_HOME in the environment changes nothing (Pi never
+# expands args).
 rm -rf "${TARGET_DIR}/.pi" "${TARGET_DIR}/scripts"
 VENDOR_MODE=""
 MCP_SELECTED_IDS="eversis-collections"
 merge_mcp_json
 _assert_pi_mcp_shape "${TARGET_DIR}/.pi/mcp.json" local \
-  "pi local: eversis-collections bash -c locator runs docker compose with \${AGENT_COLLECTIONS_HOME:-<resolved>} inside the bash script"
+  "pi local: eversis-collections is docker compose -f <resolved framework>/docker-compose.yml with env.CONSUMER_PROJECT_ROOT=<project root>"
 if [[ ! -f "${TARGET_DIR}/scripts/run-eversis-collections-mcp.sh" ]]; then
   _pass "pi local mode does not copy the wrapper script"
 else
   _fail "pi local mode does not copy the wrapper script"
 fi
-_fake_bin="$(mktemp -d)"
-printf '#!/usr/bin/env bash\necho "docker root=$CONSUMER_PROJECT_ROOT args=$*"\n' > "${_fake_bin}/docker"
-chmod +x "${_fake_bin}/docker"
-_pi_locator="$(node -e 'console.log(JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")).mcpServers["eversis-collections"].args[1])' "${TARGET_DIR}/.pi/mcp.json")"
-_pi_out="$(cd "${TARGET_DIR}/src/deep/dir" && env -u AGENT_COLLECTIONS_HOME PATH="${_fake_bin}:${PATH}" bash -c "$_pi_locator" 2>&1)" || true
-if [[ "$_pi_out" == "docker root=$(cd "$TARGET_DIR" && pwd) args=compose -f ${REPO_ROOT}/docker-compose.yml run --rm -T eversis-collections" ]]; then
-  _pass "pi local locator sets CONSUMER_PROJECT_ROOT to the .pi/ root and falls back to the resolved framework path"
+if [[ "$(node -p process.platform)" == "win32" ]]; then
+  echo "  skipped: pi local runtime fake-docker spawn (Node on Windows cannot spawn the extensionless bash stub)"
 else
-  echo "    got: ${_pi_out}"
-  _fail "pi local locator sets CONSUMER_PROJECT_ROOT to the .pi/ root and falls back to the resolved framework path"
+  _fake_bin="$(mktemp -d)"
+  _make_pi_fake_docker "$_fake_bin"
+  if _spawn_pi_entry "${TARGET_DIR}/.pi/mcp.json" "$TARGET_DIR" "$_fake_bin" "${_fake_bin}/docker.log" \
+      AGENT_COLLECTIONS_HOME=/override; then
+    _expected_log="$(printf 'arg=%s\n' compose -f "${REPO_ROOT}/docker-compose.yml" run --rm -T eversis-collections
+      printf 'cwd=%s\n' "$(cd "$TARGET_DIR" && pwd -P)"
+      printf 'root=%s\n' "$TARGET_DIR")"
+    if [[ "$(cat "${_fake_bin}/docker.log")" == "$_expected_log" ]]; then
+      _pass "local Pi ignores AGENT_COLLECTIONS_HOME at run time: -f stays the resolved framework path, CONSUMER_PROJECT_ROOT is the project root"
+    else
+      cat "${_fake_bin}/docker.log"
+      _fail "local Pi ignores AGENT_COLLECTIONS_HOME at run time: -f stays the resolved framework path, CONSUMER_PROJECT_ROOT is the project root"
+    fi
+  else
+    _fail "pi local: the entry starts the fake docker from the project root"
+  fi
+  rm -rf "$_fake_bin"
 fi
-rm -rf "$_fake_bin" "${TARGET_DIR}/src"
-unset _fake_bin _pi_locator _pi_out
+unset _fake_bin _expected_log
 
-# Case 7b2: pi + local mode with a framework path containing characters that
-# would break a double-quoted ${VAR:-word} default (} " $ ` and ' plus a
-# space). With AGENT_COLLECTIONS_HOME unset the locator must hand docker the
-# exact path; the Pi host-variable check must not flag the baked-in path.
+# Case 7b2: pi + local mode with special characters. A framework path with
+# } " $ ` and ' plus a space passes the Pi host-variable check and reaches
+# docker's -f byte-exact (no shell, Pi never expands args). A project root
+# whose name contains "$" is written with each "$" doubled, because Pi
+# expands "$" in env values and reads "$$" as a literal "$".
 _weird_parent="$(mktemp -d)"
 _weird_home="${_weird_parent}/fw }\"\$HOME\`x\`'q {a}"
 mkdir -p "${_weird_home}/templates"
@@ -952,28 +1081,99 @@ if [[ "$PI_STAGE_FAILED" == "false" ]] && [[ -f "${TARGET_DIR}/.pi/mcp.json" ]];
 else
   _fail "pi local: special-character framework path passes the Pi host-variable check"
 fi
-_fake_bin="$(mktemp -d)"
-printf '#!/usr/bin/env bash\nprintf "%%s\\n" "$3"\n' > "${_fake_bin}/docker"
-chmod +x "${_fake_bin}/docker"
-mkdir -p "${TARGET_DIR}/src/deep/dir"
-_pi_locator="$(node -e 'console.log(JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")).mcpServers["eversis-collections"].args[1])' "${TARGET_DIR}/.pi/mcp.json")"
-_pi_out="$(cd "${TARGET_DIR}/src/deep/dir" && env -u AGENT_COLLECTIONS_HOME PATH="${_fake_bin}:${PATH}" bash -c "$_pi_locator" 2>&1)" || true
-if [[ "$_pi_out" == "${_weird_home}/docker-compose.yml" ]]; then
-  _pass "pi local: framework path with } \" \$ \` ' reaches docker compose -f byte-exact (AGENT_COLLECTIONS_HOME unset)"
+if [[ "$(node -p process.platform)" == "win32" ]]; then
+  echo "  skipped: pi local special-character spawn (Node on Windows cannot spawn the extensionless bash stub)"
 else
-  echo "    expected: ${_weird_home}/docker-compose.yml"
-  echo "    got:      ${_pi_out}"
-  _fail "pi local: framework path with } \" \$ \` ' reaches docker compose -f byte-exact (AGENT_COLLECTIONS_HOME unset)"
+  _fake_bin="$(mktemp -d)"
+  _make_pi_fake_docker "$_fake_bin"
+  if _spawn_pi_entry "${TARGET_DIR}/.pi/mcp.json" "$TARGET_DIR" "$_fake_bin" "${_fake_bin}/docker.log" \
+    && [[ "$(sed -n 3p "${_fake_bin}/docker.log")" == "arg=${_weird_home}/docker-compose.yml" ]]; then
+    _pass "pi local: framework path with } \" \$ \` ' reaches docker compose -f byte-exact"
+  else
+    echo "    expected: arg=${_weird_home}/docker-compose.yml"
+    echo "    got:      $(sed -n 3p "${_fake_bin}/docker.log" 2>/dev/null)"
+    _fail "pi local: framework path with } \" \$ \` ' reaches docker compose -f byte-exact"
+  fi
+  rm -rf "$_fake_bin"
 fi
-_pi_out="$(cd "${TARGET_DIR}/src/deep/dir" && AGENT_COLLECTIONS_HOME=/override PATH="${_fake_bin}:${PATH}" bash -c "$_pi_locator" 2>&1)" || true
-if [[ "$_pi_out" == "/override/docker-compose.yml" ]]; then
-  _pass "pi local: exported AGENT_COLLECTIONS_HOME still overrides the special-character default"
+# A project root with "$" in its name: TARGET_DIR is swapped for this case
+# only and restored afterwards.
+_saved_target="$TARGET_DIR"
+_dollar_parent="$(mktemp -d)"
+TARGET_DIR="${_dollar_parent}/proj\$HOME\$\$x"
+mkdir -p "$TARGET_DIR"
+PI_STAGE_FAILED="false"
+merge_mcp_json
+if [[ "$PI_STAGE_FAILED" == "false" ]] && node -e '
+    const fs = require("fs");
+    const [file, target] = process.argv.slice(1);
+    const e = JSON.parse(fs.readFileSync(file, "utf8")).mcpServers["eversis-collections"];
+    const want = target.split("$").join("$$");
+    if (!e || !e.env || e.env.CONSUMER_PROJECT_ROOT !== want) process.exit(1);
+    if (!want.includes("$$HOME$$$$x")) process.exit(2);
+  ' "${TARGET_DIR}/.pi/mcp.json" "$TARGET_DIR"; then
+  _pass "pi local: \$ in the project root is doubled in env.CONSUMER_PROJECT_ROOT"
 else
-  echo "    got: ${_pi_out}"
-  _fail "pi local: exported AGENT_COLLECTIONS_HOME still overrides the special-character default"
+  _fail "pi local: \$ in the project root is doubled in env.CONSUMER_PROJECT_ROOT"
 fi
-rm -rf "$_fake_bin" "$_weird_parent" "${TARGET_DIR}/src" "${TARGET_DIR}/.pi"
-unset _fake_bin _pi_locator _pi_out _weird_parent _weird_home _saved_home
+TARGET_DIR="$_saved_target"
+rm -rf "$_weird_parent" "$_dollar_parent" "${TARGET_DIR}/src" "${TARGET_DIR}/.pi"
+unset _fake_bin _weird_parent _weird_home _saved_home _saved_target _dollar_parent
+
+# Case 7b3: Git Bash paths. With cygpath on PATH (Git for Windows ships it),
+# the local Pi entry gets the cygpath -m form of both paths, because Pi spawns
+# native docker.exe without a shell and it cannot open /c/... paths. Without
+# cygpath the values stay as given. The Cursor and Claude entries and the
+# vendored Pi entry never go through cygpath.
+_stub_bin="$(mktemp -d)"
+cat > "${_stub_bin}/cygpath" <<'STUB'
+#!/usr/bin/env bash
+# Stub: "cygpath -m <path>" prints C:<path>.
+[[ "$1" == "-m" ]] || exit 1
+printf 'C:%s\n' "$2"
+STUB
+chmod +x "${_stub_bin}/cygpath"
+_saved_path="$PATH"
+rm -rf "${TARGET_DIR}/.cursor" "${TARGET_DIR}/.mcp.json" "${TARGET_DIR}/.pi" "${TARGET_DIR}/scripts"
+SELECTED_AGENTS="cursor,claude,pi"
+VENDOR_MODE=""
+MCP_SELECTED_IDS="eversis-collections"
+PI_STAGE_FAILED="false"
+PATH="${_stub_bin}:${PATH}"
+merge_mcp_json
+PATH="$_saved_path"
+if [[ "$PI_STAGE_FAILED" == "false" ]]; then
+  _assert_pi_mcp_shape "${TARGET_DIR}/.pi/mcp.json" local \
+    "local Pi paths go through cygpath -m when it is on PATH (-f and CONSUMER_PROJECT_ROOT)" \
+    "C:${REPO_ROOT}" "C:${TARGET_DIR}"
+else
+  _fail "local Pi paths go through cygpath -m when it is on PATH (the Pi stage does not fail)"
+fi
+_assert_docker_entry "${TARGET_DIR}/.cursor/mcp.json" '${env:AGENT_COLLECTIONS_HOME}/docker-compose.yml' \
+  '${workspaceFolder}' \
+  "cygpath on PATH: Cursor local entry unchanged"
+_assert_docker_entry "${TARGET_DIR}/.mcp.json" "\${AGENT_COLLECTIONS_HOME:-${REPO_ROOT}}/docker-compose.yml" \
+  '${CLAUDE_PROJECT_DIR:-.}' \
+  "cygpath on PATH: Claude local entry unchanged"
+rm -rf "${TARGET_DIR}/.cursor" "${TARGET_DIR}/.mcp.json" "${TARGET_DIR}/.pi"
+SELECTED_AGENTS="pi"
+VENDOR_MODE="copy"
+PATH="${_stub_bin}:${PATH}"
+merge_mcp_json
+PATH="$_saved_path"
+_assert_pi_mcp_shape "${TARGET_DIR}/.pi/mcp.json" vendored \
+  "cygpath on PATH: vendored Pi entry unchanged"
+rm -rf "${TARGET_DIR}/.pi"
+VENDOR_MODE=""
+if command -v cygpath >/dev/null 2>&1; then
+  echo "  skipped: local Pi without cygpath (a real cygpath is on PATH)"
+else
+  merge_mcp_json
+  _assert_pi_mcp_shape "${TARGET_DIR}/.pi/mcp.json" local \
+    "without cygpath on PATH the local Pi paths stay as given"
+fi
+rm -rf "$_stub_bin" "${TARGET_DIR}/.pi"
+unset _stub_bin _saved_path
 
 # Case 7c: cursor,claude,pi together — Cursor / Claude files unchanged by Pi.
 rm -rf "${TARGET_DIR}/.cursor" "${TARGET_DIR}/.mcp.json" "${TARGET_DIR}/.pi" "${TARGET_DIR}/scripts"

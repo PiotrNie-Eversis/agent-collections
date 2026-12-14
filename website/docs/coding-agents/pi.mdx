@@ -127,6 +127,14 @@ Measured on a full install with Pi 1.5.0:
 
 Your numbers will be higher if the project has a customised project-stack overlay or a long `AGENTS.md`, because both are always on.
 
+## MCP server {#mcp-server}
+
+The `eversis-collections` MCP server (Model Context Protocol: the local server that gives Pi the framework's skills and tools) runs in Docker. The installer writes its entry into `.pi/mcp.json`, and Pi starts it with `docker` directly, with no shell in between.
+
+- **Start Pi in the project root** and accept project trust. Pi reads `.pi/` only from the folder it starts in. A session started in a subfolder loads no `.pi/` at all: no MCP server, project skills, prompts or extensions.
+- **Check the server** with `pi mcp list`. A Docker-backed server may show as not connected until Docker is running.
+- **Entry shapes.** Vendored installs use the same entry as Claude Code; local installs hold this machine's absolute paths. See [`CONSUMER_PROJECT_ROOT`](../reference/integrations/eversis-collections.md) on the integration page.
+
 ## Keeping files out of reach
 
 Lockfiles, build output, logs and secrets waste the model's context or should never reach it. Pi itself reads no ignore file, so Agent Collections adds one, `.piignore`, and an extension (a TypeScript file Pi loads at start) that enforces it: `.pi/extensions/eversis-file-exclusions.ts`.

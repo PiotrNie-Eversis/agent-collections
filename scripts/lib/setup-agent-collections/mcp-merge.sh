@@ -74,32 +74,19 @@ _mcp_merge_host_fail() {
   die "$msg"
 }
 
-# Prefer the checkout that is actually executing this installer. A vendored
-# submodule pin lags that checkout until the consumer bumps it.
-# $1 is the template file name under templates/ (default: the bash wrapper).
-_resolve_wrapper_template() {
-  local name="${1:-run-eversis-collections-mcp.sh}"
-  local candidate=""
-  if [[ -n "${INSTALLER_FRAMEWORK_HOME:-}" ]]; then
-    candidate="${INSTALLER_FRAMEWORK_HOME}/templates/${name}"
-    if [[ -f "$candidate" ]]; then
-      printf '%s\n' "$candidate"
-      return 0
-    fi
+# Pi spawns docker without a shell, so a Git Bash path from pwd (/c/...) would
+# reach native docker.exe as is, and docker.exe reads it as C:\c\....
+# cygpath -m turns it into C:/...; Git for Windows ships cygpath, macOS and
+# Linux have none, so there the path passes through unchanged (also when
+# cygpath fails). Used for the local Pi entry only.
+_mcp_native_path() {
+  local p="$1" converted=""
+  if command -v cygpath >/dev/null 2>&1 && converted="$(cygpath -m "$p" 2>/dev/null)" \
+    && [[ -n "$converted" ]]; then
+    printf '%s\n' "$converted"
+  else
+    printf '%s\n' "$p"
   fi
-  if [[ -n "${SETUP_SCRIPT_DIR:-}" ]]; then
-    candidate="$(cd "${SETUP_SCRIPT_DIR}/.." && pwd)/templates/${name}"
-    if [[ -f "$candidate" ]]; then
-      printf '%s\n' "$candidate"
-      return 0
-    fi
-  fi
-  candidate="${COLLECTIONS_HOME}/templates/${name}"
-  if [[ -f "$candidate" ]]; then
-    printf '%s\n' "$candidate"
-    return 0
-  fi
-  return 1
 }
 
 _merge_mcp_json_for_host() {
@@ -116,12 +103,20 @@ _merge_mcp_json_for_host() {
     existing_json="$(cat "$mcp_file")"
   fi
 
+  # Only the Pi entry writes these paths literally into a shell-free docker
+  # call; Cursor and Claude keep the values they always got.
+  local entry_target_dir="$TARGET_DIR" entry_collections_home="$COLLECTIONS_HOME"
+  if [[ "$host" == "pi" ]]; then
+    entry_target_dir="$(_mcp_native_path "$TARGET_DIR")"
+    entry_collections_home="$(_mcp_native_path "$COLLECTIONS_HOME")"
+  fi
+
   local merged
   merged="$(
     MCP_HOST="$host" \
-    MCP_TARGET_DIR="$TARGET_DIR" \
+    MCP_TARGET_DIR="$entry_target_dir" \
     MCP_DIST_INDEX="$dist_index" \
-    MCP_COLLECTIONS_HOME="$COLLECTIONS_HOME" \
+    MCP_COLLECTIONS_HOME="$entry_collections_home" \
     MCP_USE_RELATIVE="$use_relative" \
     MCP_EXISTING_JSON="$existing_json" \
     MCP_SELECTED_IDS="${MCP_SELECTED_IDS:-eversis-collections}" \
@@ -147,25 +142,9 @@ _merge_mcp_json_for_host() {
     log_ok "Wrote ${mcp_file} (servers: ${MCP_SELECTED_IDS:-eversis-collections})"
   fi
 
-  # Vendored Pi: commit a BASH_SOURCE-based wrapper next to .pi/mcp.json so
-  # the Pi bash -c locator can exec a path that does not depend on cwd.
-  # Vendored Claude Code calls docker directly from its .mcp.json entry and
-  # needs no helper file; copies already committed by a consumer are left as
-  # they are (never removed or overwritten here).
-  # Submodule upgrades repoint COLLECTIONS_HOME at the pinned vendor tree,
-  # which does not contain this template until that pin moves. The running
-  # installer (INSTALLER_FRAMEWORK_HOME / this script's repo) does.
-  if [[ "$host" == "pi" ]] && [[ "$use_relative" == "true" ]]; then
-    local wrapper_src=""
-    if ! wrapper_src="$(_resolve_wrapper_template)"; then
-      _mcp_merge_host_fail "$host" "Wrapper template not found. Looked in INSTALLER_FRAMEWORK_HOME (${INSTALLER_FRAMEWORK_HOME:-unset}), the setup script tree, and COLLECTIONS_HOME (${COLLECTIONS_HOME})."
-      return 1
-    fi
-    { mkdir -p "${TARGET_DIR}/scripts" \
-      && cp "$wrapper_src" "${TARGET_DIR}/scripts/run-eversis-collections-mcp.sh" \
-      && chmod +x "${TARGET_DIR}/scripts/run-eversis-collections-mcp.sh"; } \
-      || { _mcp_merge_host_fail "$host" "Cannot write ${TARGET_DIR}/scripts/run-eversis-collections-mcp.sh."; return 1; }
-    log_ok "Wrote ${TARGET_DIR}/scripts/run-eversis-collections-mcp.sh"
-  fi
+  # No host gets a helper file: every eversis-collections entry calls docker
+  # directly. Helper files a consumer already committed
+  # (scripts/run-eversis-collections-mcp.sh, scripts/mcp-bash.cmd) are never
+  # removed or overwritten here.
   return 0
 }
