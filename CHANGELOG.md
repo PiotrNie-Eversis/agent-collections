@@ -13,6 +13,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.6.0] — 2026-12-15
+
 ### Fixed
 
 - **Submodule teammates build the MCP image before the first start (AC-283)** — the installation guide, the README, the migration guide and the installer summary now tell teammates of a submodule install to run `docker compose -f vendor/agent-collections/docker-compose.yml build eversis-collections` after `git submodule update --init --recursive`; the installation guide also adds the read-only `setup-agent-collections.sh --doctor` check. The committed MCP configuration then connects on the first IDE start instead of timing out while the image builds. Teammates do not run the installer; `--upgrade --sync` stays the pin owner's step and a repair when the committed configuration is missing.
