@@ -1124,7 +1124,9 @@ unset _fake_bin _weird_parent _weird_home _saved_home _saved_target _dollar_pare
 # the local Pi entry gets the cygpath -m form of both paths, because Pi spawns
 # native docker.exe without a shell and it cannot open /c/... paths. Without
 # cygpath the values stay as given. The Cursor and Claude entries and the
-# vendored Pi entry never go through cygpath.
+# vendored Pi entry never go through cygpath. When cygpath is on PATH but
+# fails (exits non-zero) or prints nothing, the local Pi paths also stay as
+# given and the Pi stage does not fail.
 _stub_bin="$(mktemp -d)"
 cat > "${_stub_bin}/cygpath" <<'STUB'
 #!/usr/bin/env bash
@@ -1164,6 +1166,42 @@ PATH="$_saved_path"
 _assert_pi_mcp_shape "${TARGET_DIR}/.pi/mcp.json" vendored \
   "cygpath on PATH: vendored Pi entry unchanged"
 rm -rf "${TARGET_DIR}/.pi"
+_fail_bin="$(mktemp -d)"
+cat > "${_fail_bin}/cygpath" <<'STUB'
+#!/usr/bin/env bash
+# Stub: cygpath that prints C:<path> and then exits non-zero, so only the
+# exit status says the conversion failed.
+printf 'C:%s\n' "$2"
+exit 1
+STUB
+chmod +x "${_fail_bin}/cygpath"
+_empty_bin="$(mktemp -d)"
+cat > "${_empty_bin}/cygpath" <<'STUB'
+#!/usr/bin/env bash
+# Stub: cygpath that succeeds but prints an empty line.
+printf '\n'
+STUB
+chmod +x "${_empty_bin}/cygpath"
+for _bad_case in "${_fail_bin}:exits non-zero" "${_empty_bin}:prints nothing"; do
+  _bad_dir="${_bad_case%%:*}"
+  _bad_label="${_bad_case#*:}"
+  rm -rf "${TARGET_DIR}/.pi"
+  SELECTED_AGENTS="pi"
+  VENDOR_MODE=""
+  MCP_SELECTED_IDS="eversis-collections"
+  PI_STAGE_FAILED="false"
+  PATH="${_bad_dir}:${PATH}"
+  merge_mcp_json
+  PATH="$_saved_path"
+  if [[ "$PI_STAGE_FAILED" == "false" ]]; then
+    _assert_pi_mcp_shape "${TARGET_DIR}/.pi/mcp.json" local \
+      "cygpath on PATH that ${_bad_label}: local Pi paths stay as given"
+  else
+    _fail "cygpath on PATH that ${_bad_label}: local Pi paths stay as given (the Pi stage does not fail)"
+  fi
+done
+rm -rf "$_fail_bin" "$_empty_bin" "${TARGET_DIR}/.pi"
+unset _fail_bin _empty_bin _bad_case _bad_dir _bad_label
 VENDOR_MODE=""
 if command -v cygpath >/dev/null 2>&1; then
   echo "  skipped: local Pi without cygpath (a real cygpath is on PATH)"
