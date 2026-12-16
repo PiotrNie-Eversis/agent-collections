@@ -70,6 +70,20 @@ setup_vendor_copy() {
     "docs/architecture"
   )
 
+  # An upgrade run with the vendored installer resolves COLLECTIONS_HOME to
+  # this vendor dir itself, so source and destination are the same tree.
+  # Copying it onto itself is never useful, and without rsync the copy below
+  # removes each framework directory before copying it, which deletes the
+  # framework. -ef compares the resolved files, so /var vs /private/var or a
+  # symlinked path still counts as the same dir.
+  if [[ -d "$vendor_dir" && "$COLLECTIONS_HOME" -ef "$vendor_dir" ]]; then
+    log_info "Framework already lives in ${vendor_dir} — skipping copy."
+    COLLECTIONS_HOME="$vendor_dir"
+    export COLLECTIONS_HOME
+    log_ok "Vendor copy ready at ${vendor_dir}"
+    return 0
+  fi
+
   log_info "Copying framework into ${vendor_dir} …"
   mkdir -p "$vendor_dir"
 

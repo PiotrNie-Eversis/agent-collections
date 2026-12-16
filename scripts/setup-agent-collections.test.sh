@@ -2096,6 +2096,74 @@ _recover_path="$(sed -n 's/^  bash \([^ ]*\) --upgrade --sync --non-interactive$
 (cd "$TARGET_VEND_RECOVER" && [[ -n "$_recover_path" && -f "$_recover_path" ]]) \
   || { echo "FAIL: (v2) printed installer path '${_recover_path}' is not a file from the project root"; exit 1; }
 
+# (v5) vendored copy install, then an upgrade run from the project root with
+# the vendored installer and no rsync on PATH. The vendored installer is its
+# own framework source, so the vendor step must not copy the framework onto
+# itself: without rsync that copy removes each framework directory before
+# copying it, which deletes .ai, adapters, scripts and templates, and the
+# single-file copies fail with "are the same file" (GNU cp) or "are identical
+# (not copied)" (BSD cp). The run exits 0 and the vendored framework is still
+# complete. PATH is a directory of links to every executable on the current
+# PATH except rsync, so the case behaves the same whether or not the host has
+# rsync.
+# The link farm is built only when rsync is on the current PATH. When rsync is
+# already absent (for example Git Bash on Windows, where ln -s makes copies and
+# System32 sits on PATH, so a farm would be slow and large), the case runs
+# with the current PATH unchanged: it already has no rsync.
+# The check that rsync is not found uses a fresh bash under the chosen PATH,
+# so the command hash of this test shell cannot hide or fake an rsync.
+V5_PATH="$PATH"
+if command -v rsync >/dev/null 2>&1; then
+  NO_RSYNC_BIN="${TMP}/no-rsync-bin"
+  mkdir -p "$NO_RSYNC_BIN"
+  _old_ifs="$IFS"
+  IFS=':'
+  for _path_dir in $PATH; do
+    [[ -n "$_path_dir" && -d "$_path_dir" ]] || continue
+    for _exe in "$_path_dir"/*; do
+      [[ -f "$_exe" && -x "$_exe" ]] || continue
+      _exe_name="${_exe##*/}"
+      [[ "$_exe_name" == "rsync" ]] && continue
+      [[ -e "${NO_RSYNC_BIN}/${_exe_name}" || -L "${NO_RSYNC_BIN}/${_exe_name}" ]] && continue
+      ln -s "$_exe" "${NO_RSYNC_BIN}/${_exe_name}"
+    done
+  done
+  IFS="$_old_ifs"
+  V5_PATH="$NO_RSYNC_BIN"
+fi
+env PATH="$V5_PATH" bash -c 'command -v rsync' >/dev/null 2>&1 \
+  && { echo "FAIL: (v5) rsync is still on the no-rsync PATH"; exit 1; }
+TARGET_VEND_SELF="${TMP}/consumer-vendored-self-upgrade"
+mkdir -p "$TARGET_VEND_SELF"
+(cd "$TARGET_VEND_SELF" && git init -q)
+bash "${ROOT}/scripts/setup-agent-collections.sh" \
+  --collections-home "$ROOT" \
+  --target "$TARGET_VEND_SELF" \
+  --non-interactive \
+  --vendor=copy \
+  --agents=cursor \
+  --mcp-servers=eversis-collections \
+  --profile=frontend \
+  --link-mode=copy \
+  > "${TMP}/consumer-vendored-self-upgrade-install.log" 2>&1 \
+  || { echo "FAIL: (v5) vendored cursor install failed"; cat "${TMP}/consumer-vendored-self-upgrade-install.log"; exit 1; }
+VEND_SELF_LOG="${TMP}/consumer-vendored-self-upgrade.log"
+_rc=0
+(cd "$TARGET_VEND_SELF" && env -u AGENT_COLLECTIONS_HOME PATH="$V5_PATH" \
+  bash vendor/agent-collections/scripts/setup-agent-collections.sh --upgrade --sync --non-interactive) \
+  > "$VEND_SELF_LOG" 2>&1 || _rc=$?
+[[ "$_rc" -eq 0 ]] || { echo "FAIL: (v5) vendored upgrade without rsync exited ${_rc}, expected 0"; cat "$VEND_SELF_LOG"; exit 1; }
+for _d in .ai adapters scripts templates; do
+  [[ -d "${TARGET_VEND_SELF}/vendor/agent-collections/${_d}" && -n "$(ls -A "${TARGET_VEND_SELF}/vendor/agent-collections/${_d}")" ]] \
+    || { echo "FAIL: (v5) vendor/agent-collections/${_d} is missing or empty after the upgrade"; cat "$VEND_SELF_LOG"; exit 1; }
+done
+[[ -f "${TARGET_VEND_SELF}/vendor/agent-collections/scripts/setup-agent-collections.sh" ]] \
+  || { echo "FAIL: (v5) vendored installer is missing after the upgrade"; cat "$VEND_SELF_LOG"; exit 1; }
+for _msg in 'are the same file' 'are identical (not copied)' 'cannot stat'; do
+  grep -qF "$_msg" "$VEND_SELF_LOG" \
+    && { echo "FAIL: (v5) upgrade log contains '${_msg}'"; cat "$VEND_SELF_LOG"; exit 1; }
+done
+
 # (v3) "Recovery:" hint on a fresh install that stopped at the vendor step,
 # called directly with common.sh alone under set -u: agents from the typed
 # flag, MCP servers and profile not set yet → named placeholders and one line
