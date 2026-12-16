@@ -73,6 +73,9 @@ _prune_deselected_agents() {
       log_ok "Removed ${removed} framework skill package(s) from .claude/skills/ (Claude not in --agents)."
     fi
   fi
+  # The vendored mirror's skills manifest describes installer copies only; it
+  # goes with the mirror (also when .claude/skills/ is already gone).
+  _remove_skills_mirror_manifest claude
 
   # .claude/commands/ and .claude/rules/ are normally pruned of orphans as a
   # side effect of the Claude generators re-running (cleanupOrphanCommands /
@@ -112,6 +115,9 @@ _prune_deselected_cursor_skills() {
   if echo ",${agents_csv}," | grep -q ',cursor,'; then
     return 0
   fi
+  # The vendored mirror's skills manifest goes with the mirror (also when
+  # .cursor/skills/ is already gone).
+  _remove_skills_mirror_manifest cursor
   local cursor_skills="${TARGET_DIR}/.cursor/skills"
   [[ -d "$cursor_skills" ]] || return 0
 
@@ -193,6 +199,60 @@ _resolve_framework_prefix() {
   echo '${AGENT_COLLECTIONS_HOME}'
 }
 
+# Names copied by the latest _link_agent_skills call in "backup" mode, and the
+# number of entries that call backed up. Start empty / zero at file scope, so a
+# value from the caller's env never reaches a manifest and unit tests that
+# source this lib under set -u can read them; _link_agent_skills also resets
+# both on every call.
+MIRROR_COPIED_NAMES=""
+MIRROR_BACKUP_COUNT=0
+
+# True (0) when the skills mirrors are committed with the project: a vendored
+# install (VENDOR_MODE submodule or copy) that is not the framework repo itself
+# (self-host, COLLECTIONS_HOME == TARGET_DIR, keeps its committed symlinks).
+# A committed mirror must be the same on every OS, so it is always a copy,
+# whatever --link-mode or the recorded linkMode says. No output.
+_skills_mirror_is_committed() {
+  [[ "${VENDOR_MODE:-}" == "submodule" ]] || [[ "${VENDOR_MODE:-}" == "copy" ]] || return 1
+  [[ "${COLLECTIONS_HOME:-}" != "${TARGET_DIR:-}" ]]
+}
+
+# Prints the backup folder (relative to TARGET_DIR) for hand-made or older
+# entries of the skills mirror of agent $1. Each folder sits outside the
+# mirror the agent loads, so a backup is never loaded as a framework skill.
+_mirror_backup_rel() {
+  case "$1" in
+    pi) printf '%s' "$PI_SKILL_BACKUP_REL" ;;
+    claude) printf '%s' ".claude/pre-agent-collections-backup/skills" ;;
+    cursor) printf '%s' ".cursor/pre-agent-collections-backup/skills" ;;
+    *) printf '%s' ".${1}/pre-agent-collections-backup/skills" ;;
+  esac
+}
+
+# Prints the skills manifest path (relative to TARGET_DIR) of agent $1: the
+# content hash of every entry the installer copied into that mirror
+# (pi-skills-manifest.mjs). All live in .agent-collections/, outside the
+# folders the agents load.
+_mirror_manifest_rel() {
+  case "$1" in
+    pi) printf '%s' "$PI_SKILLS_MANIFEST_REL" ;;
+    *) printf '%s' ".agent-collections/${1}-skills-mirror.json" ;;
+  esac
+}
+
+# Removes one mirror entry. A symlink (or a Windows junction, which Git Bash
+# reports as one) is unlinked with rm -f and never deleted recursively, so the
+# framework tree it points at cannot be touched; anything else is rm -rf.
+# Returns the rm status.
+_remove_mirror_entry() {
+  local path="$1"
+  if [[ -L "$path" ]]; then
+    rm -f "$path"
+  else
+    rm -rf "$path"
+  fi
+}
+
 # Shared skills mirror for every agent that reads .ai/skills/eversis-* from a
 # local <agent>/skills/ folder (Claude, Cursor, Pi). Args: agent id (selection
 # guard), destination dir relative to TARGET_DIR (e.g. .claude/skills), and an
@@ -203,19 +263,28 @@ _resolve_framework_prefix() {
 # Optional 4th arg: link mode for this mirror only (symlink | copy). Empty =
 # EFFECTIVE_LINK_MODE. Pi passes copy without touching the exported
 # EFFECTIVE_LINK_MODE, which the rest of the run and the record still use.
-# Optional 5th arg: "backup" (Pi only) copies each entry that is neither an identical framework copy
+# Optional 5th arg: "backup" (Pi always; Claude and Cursor in vendored installs) copies each entry that is neither an identical framework copy
 # nor the installer's own recorded copy aside
-# (_backup_hand_made_pi_skill) before it is replaced or stale-pruned. Claude and
-# Cursor never pass it, so their mirrors behave as before.
+# (_backup_hand_made_mirror_skill) before it is replaced or stale-pruned. Claude and
+# Cursor pass it only in vendored installs (_skills_mirror_is_committed), where
+# their mirrors are always copies; in local mode and self-host they never pass
+# it, so their mirrors behave as before.
 # In "backup" mode the names copied by this call are also collected in
+# MIRROR_COPIED_NAMES (space-separated string) for the mirror's skills manifest
+# (_write_skills_mirror_manifest); for Pi they also go to
 # PI_MIRROR_COPIED_NAMES (space-separated string) for the Pi skills manifest.
-# Every call clears that variable first, before any early return, so it only
-# ever holds names copied by the latest call.
+# Every call clears those variables (and MIRROR_BACKUP_COUNT) first, before any
+# early return, so they only ever hold names copied by the latest call.
+# Existing and stale entries are removed with _remove_mirror_entry: a symlink
+# or junction is unlinked (rm -f), never deleted recursively, so the framework
+# tree it points at cannot be touched.
 _link_agent_skills() {
   local agent="$1" dst_rel="$2" prune_exclude="${3:-}"
   local mode="${4:-${EFFECTIVE_LINK_MODE:-symlink}}"
   local backup="${5:-}"
   PI_MIRROR_COPIED_NAMES=""
+  MIRROR_COPIED_NAMES=""
+  MIRROR_BACKUP_COUNT=0
   if ! echo ",${SELECTED_AGENTS:-}," | grep -q ",${agent},"; then
     return 0
   fi
@@ -233,9 +302,9 @@ _link_agent_skills() {
     keep_names="${keep_names},${name},"
     dst="${skills_dst_root}/${name}"
     if [[ "$backup" == "backup" ]]; then
-      _backup_hand_made_pi_skill "$dst" || return 1
+      _backup_hand_made_mirror_skill "$agent" "$dst" || return 1
     fi
-    rm -rf "$dst" || return 1
+    _remove_mirror_entry "$dst" || return 1
     if [[ "$mode" == "symlink" ]]; then
       # A link can fail where the recorded mode says symlink (for example a
       # Windows junction refused by policy). Copy that one entry instead of
@@ -243,7 +312,7 @@ _link_agent_skills() {
       # the mirror keeps the requested mode.
       if ! _make_symlink "$src" "$dst"; then
         log_warn "Link failed for ${name} — copied instead"
-        rm -rf "$dst" || return 1
+        _remove_mirror_entry "$dst" || return 1
         cp -R "$src" "$dst" || return 1
         fallbacks=$((fallbacks + 1))
       fi
@@ -251,7 +320,10 @@ _link_agent_skills() {
       cp -R "$src" "$dst" || return 1
     fi
     if [[ "$backup" == "backup" ]]; then
-      PI_MIRROR_COPIED_NAMES="${PI_MIRROR_COPIED_NAMES:+${PI_MIRROR_COPIED_NAMES} }${name}"
+      MIRROR_COPIED_NAMES="${MIRROR_COPIED_NAMES:+${MIRROR_COPIED_NAMES} }${name}"
+      if [[ "$agent" == "pi" ]]; then
+        PI_MIRROR_COPIED_NAMES="${PI_MIRROR_COPIED_NAMES:+${PI_MIRROR_COPIED_NAMES} }${name}"
+      fi
     fi
     count=$((count + 1))
   done
@@ -279,9 +351,9 @@ _link_agent_skills() {
       esac
     fi
     if [[ "$backup" == "backup" ]]; then
-      _backup_hand_made_pi_skill "$existing" || return 1
+      _backup_hand_made_mirror_skill "$agent" "$existing" || return 1
     fi
-    rm -rf "$existing" || return 1
+    _remove_mirror_entry "$existing" || return 1
     removed=$((removed + 1))
   done
   if [[ "$removed" -gt 0 ]]; then
@@ -290,14 +362,57 @@ _link_agent_skills() {
   return 0
 }
 
+# Claude / Cursor mirror. Vendored installs (_skills_mirror_is_committed)
+# commit the mirror, so it is always a copy, whatever linkMode says, built like
+# the Pi mirror: hand-made or older entries are backed up first (one summary
+# line), and after a successful mirror the copied names are recorded in
+# .agent-collections/<agent>-skills-mirror.json. A symlink or junction left by
+# an older installer is unlinked and replaced by a copy, with no backup.
+# Local installs and self-host keep the call they always had (EFFECTIVE_LINK_MODE,
+# no backup) and drop a leftover manifest from an earlier vendored run.
+# EFFECTIVE_LINK_MODE and the recorded linkMode are not changed here.
+_link_editor_skills() {
+  local agent="$1" dst_rel="$2"
+  if ! _skills_mirror_is_committed; then
+    _link_agent_skills "$agent" "$dst_rel" || return 1
+    _remove_skills_mirror_manifest "$agent" || return 1
+    return 0
+  fi
+  _link_agent_skills "$agent" "$dst_rel" '' copy backup || return 1
+  # Not selected: _link_agent_skills did nothing, so there is no manifest to
+  # write (the deselect prune removes an old one).
+  echo ",${SELECTED_AGENTS:-}," | grep -q ",${agent}," || return 0
+  _write_skills_mirror_manifest "$agent" "$dst_rel"
+  if [[ "${MIRROR_BACKUP_COUNT:-0}" -gt 0 ]]; then
+    local noun="entries"
+    [[ "$MIRROR_BACKUP_COUNT" -eq 1 ]] && noun="entry"
+    log_warn "Backed up ${MIRROR_BACKUP_COUNT} ${noun} of ${dst_rel}/ to $(_mirror_backup_rel "$agent")/ (hand-made or older copies). Review, then delete the folder; do not commit it. The replaced content is also in Git history."
+  fi
+  return 0
+}
+
 _link_claude_skills() {
-  _link_agent_skills claude .claude/skills
+  _link_editor_skills claude .claude/skills
 }
 
 # Same staleness concern as _link_claude_skills — prune destination entries
 # with no matching source name (handled inside _link_agent_skills).
 _link_cursor_skills() {
-  _link_agent_skills cursor .cursor/skills
+  _link_editor_skills cursor .cursor/skills
+}
+
+# One warning when --link-mode symlink was typed for a vendored install with
+# Claude or Cursor selected: those mirrors are copied anyway, so the committed
+# state is the same on every OS. A typed auto, a typed copy and a linkMode read
+# from the record (ARG_LINK_MODE_PASSED false) never warn; the mirror log line
+# already shows the applied mode.
+_warn_vendored_typed_symlink() {
+  [[ "${ARG_LINK_MODE_PASSED:-false}" == "true" ]] || return 0
+  [[ "${ARG_LINK_MODE:-}" == "symlink" ]] || return 0
+  _skills_mirror_is_committed || return 0
+  echo ",${SELECTED_AGENTS:-}," | grep -qE ',(claude|cursor),' || return 0
+  log_warn "--link-mode symlink applies to local installs only: this vendored install (${VENDOR_MODE}) copies the .claude/skills/ and .cursor/skills/ mirrors, so the committed state is the same on every OS."
+  return 0
 }
 
 # Completeness check for one skills mirror. Args: agent id (used in the
@@ -428,6 +543,7 @@ link_framework_files() {
   fi
   EFFECTIVE_LINK_MODE="$link_mode"
   export EFFECTIVE_LINK_MODE
+  _warn_vendored_typed_symlink
 
   mkdir -p "${TARGET_DIR}/.cursor/rules"
 
@@ -657,7 +773,14 @@ _prune_deselected_pi() {
 # Removes the Pi skills manifest when present (no message when it was absent).
 # Returns non-zero when the removal fails.
 _remove_pi_skills_manifest() {
-  local manifest="${TARGET_DIR}/${PI_SKILLS_MANIFEST_REL}"
+  _remove_skills_mirror_manifest pi
+}
+
+# Removes the skills manifest of agent $1 (_mirror_manifest_rel) when present,
+# with no message. Returns non-zero when the removal fails.
+_remove_skills_mirror_manifest() {
+  local manifest
+  manifest="${TARGET_DIR}/$(_mirror_manifest_rel "$1")"
   if [[ -e "$manifest" ]] || [[ -L "$manifest" ]]; then
     rm -f "$manifest" || return 1
   fi
@@ -669,17 +792,29 @@ _remove_pi_skills_manifest() {
 # stale prune. A failed write is a warning, not a Pi stage failure: the only
 # cost is an extra backup of framework copies on the next upgrade.
 _write_pi_skills_manifest() {
+  _write_skills_mirror_manifest pi .pi/skills
+}
+
+# Writes the skills manifest of agent $1 (_mirror_manifest_rel) for the mirror
+# at $2 (relative to TARGET_DIR) from the names the latest _link_agent_skills
+# call copied in "backup" mode (MIRROR_COPIED_NAMES; for Pi the same names as
+# PI_MIRROR_COPIED_NAMES). Same rules as the Pi manifest: written only after a
+# successful mirror, and a failed write is a warning, never a failure.
+_write_skills_mirror_manifest() {
+  local agent="$1" dst_rel="$2"
   local helper="${LIB_DIR:-}/pi-skills-manifest.mjs"
-  local manifest="${TARGET_DIR}/${PI_SKILLS_MANIFEST_REL}"
+  local manifest_rel
+  manifest_rel="$(_mirror_manifest_rel "$agent")"
+  local manifest="${TARGET_DIR}/${manifest_rel}"
   local -a names=()
   # Splitting on spaces is safe: the names are framework eversis-* folder
   # names, which never contain spaces.
-  read -ra names <<< "${PI_MIRROR_COPIED_NAMES:-}"
+  read -ra names <<< "${MIRROR_COPIED_NAMES:-}"
   if [[ -n "${LIB_DIR:-}" ]] && [[ -f "$helper" ]] && command -v node >/dev/null 2>&1 \
-    && node "$helper" write "$manifest" "${TARGET_DIR}/.pi/skills" ${names[@]+"${names[@]}"} >/dev/null 2>&1; then
+    && node "$helper" write "$manifest" "${TARGET_DIR}/${dst_rel}" ${names[@]+"${names[@]}"} >/dev/null 2>&1; then
     return 0
   fi
-  log_warn "Could not write ${PI_SKILLS_MANIFEST_REL} — the next upgrade may back up framework copies in .pi/skills/ again."
+  log_warn "Could not write ${manifest_rel} — the next upgrade may back up framework copies in ${dst_rel}/ again."
   return 0
 }
 
@@ -688,9 +823,17 @@ _write_pi_skills_manifest() {
 # manifest or node, an invalid manifest, a missing name or a hash failure all
 # count as no match, which keeps the backup.
 _pi_skill_matches_manifest() {
-  local name="$1" entry="$2"
+  _mirror_skill_matches_manifest pi "$1" "$2"
+}
+
+# Same check for the skills manifest of agent $1 (_mirror_manifest_rel):
+# true when the entry at $3 matches the hash recorded for skill name $2.
+# Fails closed in the same way.
+_mirror_skill_matches_manifest() {
+  local agent="$1" name="$2" entry="$3"
   local helper="${LIB_DIR:-}/pi-skills-manifest.mjs"
-  local manifest="${TARGET_DIR}/${PI_SKILLS_MANIFEST_REL}"
+  local manifest
+  manifest="${TARGET_DIR}/$(_mirror_manifest_rel "$agent")"
   [[ -n "${LIB_DIR:-}" ]] && [[ -f "$helper" ]] && [[ -f "$manifest" ]] || return 1
   command -v node >/dev/null 2>&1 || return 1
   node "$helper" match "$manifest" "$name" "$entry" >/dev/null 2>&1
@@ -716,13 +859,27 @@ _pi_skill_matches_manifest() {
 # non-zero when the copy fails, so the caller keeps the entry. eversis-rule-*
 # role skills are the generator's.
 _backup_hand_made_pi_skill() {
-  local entry="$1" name
+  _backup_hand_made_mirror_skill pi "$1"
+}
+
+# The same backup for the skills mirror of agent $1 (entry at $2): Pi, and
+# Claude / Cursor in vendored installs, where those mirrors are copies too.
+# Backup folder and manifest come from _mirror_backup_rel / _mirror_manifest_rel.
+# The eversis-rule-* skip applies to pi only (generated Pi role skills). Pi
+# logs one warning per backed-up entry (text unchanged); Claude / Cursor log
+# nothing per entry and add one to MIRROR_BACKUP_COUNT instead, so the caller
+# prints one summary line per mirror (a first run may back up many outdated
+# copies at once).
+_backup_hand_made_mirror_skill() {
+  local agent="$1" entry="$2" name
   [[ ! -L "$entry" ]] || return 0
   [[ -d "$entry" ]] || [[ -f "$entry" ]] || return 0
   name="$(basename "$entry")"
-  case "$name" in
-    eversis-rule-*) return 0 ;;
-  esac
+  if [[ "$agent" == "pi" ]]; then
+    case "$name" in
+      eversis-rule-*) return 0 ;;
+    esac
+  fi
   local src="${COLLECTIONS_HOME}/.ai/skills/${name}" reason
   if [[ -e "$src" ]]; then
     _pi_same_entry "$src" "$entry" && return 0
@@ -730,9 +887,11 @@ _backup_hand_made_pi_skill() {
   else
     reason="no matching framework skill"
   fi
-  _pi_skill_matches_manifest "$name" "$entry" && return 0
+  _mirror_skill_matches_manifest "$agent" "$name" "$entry" && return 0
 
-  local backup_root="${TARGET_DIR}/${PI_SKILL_BACKUP_REL}"
+  local backup_rel
+  backup_rel="$(_mirror_backup_rel "$agent")"
+  local backup_root="${TARGET_DIR}/${backup_rel}"
   mkdir -p "$backup_root" || return 1
   local dst="${backup_root}/${name}"
   if [[ -e "$dst" ]] && ! _pi_same_entry "$dst" "$entry"; then
@@ -747,7 +906,11 @@ _backup_hand_made_pi_skill() {
   if [[ ! -e "$dst" ]]; then
     cp -R "$entry" "$dst" || return 1
   fi
-  log_warn "Backed up .pi/skills/${name} to ${PI_SKILL_BACKUP_REL}/$(basename "$dst") (${reason})."
+  if [[ "$agent" == "pi" ]]; then
+    log_warn "Backed up .pi/skills/${name} to ${backup_rel}/$(basename "$dst") (${reason})."
+  else
+    MIRROR_BACKUP_COUNT=$(( ${MIRROR_BACKUP_COUNT:-0} + 1 ))
+  fi
   return 0
 }
 

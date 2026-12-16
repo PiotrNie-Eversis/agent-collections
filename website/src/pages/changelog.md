@@ -21,6 +21,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **Vendored skills mirrors are the same on every OS (AC-378)** — in vendored installs (submodule or copy) the committed `.claude/skills/eversis-*` and `.cursor/skills/eversis-*` mirrors followed `linkMode` and the OS of whoever ran `--upgrade --sync` last: Windows committed copies, macOS / Linux committed symlinks. Mixed teams got a large mirror diff on every upgrade, and committed symlinks broke Windows checkouts without `core.symlinks`. Vendored Claude Code and Cursor mirrors are now always copies, like the Pi mirror, whatever `--link-mode` or the recorded `linkMode` says; the recorded value is kept, and a typed `--link-mode symlink` with Claude Code or Cursor selected prints one warning. Hand-changed entries are copied to `.claude/pre-agent-collections-backup/skills/` / `.cursor/pre-agent-collections-backup/skills/` first (one summary line per mirror), and the installer records its copies in the new `.agent-collections/claude-skills-mirror.json` / `.agent-collections/cursor-skills-mirror.json`. Skills-mirror manifest hashes now read CRLF as LF in text files, so `.agent-collections/pi-skills-mirror.json` no longer changes between Windows and macOS / Linux. Local installs are unchanged.
+
+### Migration
+
+- **Vendored skills mirrors: re-run the upgrade once (AC-378)** — the pin owner runs `setup-agent-collections.sh --upgrade --sync` once, on any OS, with a framework version that has this fix (bump the submodule pin first), and commits the result.
+  - `git status` shows `.claude/skills/eversis-*` and `.cursor/skills/eversis-*` changing from symlinks to folders (on macOS / Linux-made mirrors), plus the new `.agent-collections/claude-skills-mirror.json` and `.agent-collections/cursor-skills-mirror.json`. Commit all of them.
+  - Symlinks (and Windows junctions) are only unlinked, never deleted recursively, so the vendored framework is not touched, and they are not backed up.
+  - If the run reports backups, review `.claude/pre-agent-collections-backup/` and `.cursor/pre-agent-collections-backup/`, then delete them and do not commit them. The replaced content is also in Git history.
+  - `.agent-collections/pi-skills-mirror.json` may change once.
+  - Every teammate who runs `--upgrade --sync` must use a framework version with this fix. An older installer on macOS / Linux makes symlinks again.
+
 ## [0.6.0] — 2026-12-15
 
 ### Fixed

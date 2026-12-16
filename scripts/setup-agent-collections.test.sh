@@ -11,6 +11,8 @@ echo "[smoke] framework-home unit tests"
 bash "${ROOT}/scripts/lib/setup-agent-collections/framework-home.test.sh"
 echo "[smoke] selection SSOT unit tests"
 bash "${ROOT}/scripts/lib/setup-agent-collections/selection-ssot.test.sh"
+echo "[smoke] skills mirror unit tests"
+bash "${ROOT}/scripts/lib/setup-agent-collections/skills-mirror.test.sh"
 
 TARGET="${TMP}/consumer"
 mkdir -p "$TARGET"

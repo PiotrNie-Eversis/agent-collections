@@ -240,7 +240,12 @@ To check an existing install without changing anything, run [`--doctor`](#doctor
 
 ### Skills mirror and the copy fallback {#skills-mirror}
 
-The installer puts every framework skill package into `.claude/skills/eversis-*/` and `.cursor/skills/eversis-*/` as a link (symlink) or a copy, depending on `--link-mode`. If a link cannot be created for a skill (for example on a Windows machine that does not allow links), the installer copies that skill instead, logs `Link failed for <name> — copied instead`, and counts the copies in its summary line.
+The installer puts every framework skill package into `.claude/skills/eversis-*/` and `.cursor/skills/eversis-*/` (the skills mirror: local folders Claude Code and Cursor read skills from) as a link (symlink) or a copy. In a local install this depends on `--link-mode`. If a link cannot be created for a skill (for example on a Windows machine that does not allow links), the installer copies that skill instead, logs `Link failed for <name> — copied instead`, and counts the copies in its summary line.
+
+**Vendored installs always copy.** In a vendored install (`--vendor submodule` or `--vendor copy`) the mirrors are committed with the project, so they must look the same whichever OS ran the installer. The installer therefore always copies the Claude Code and Cursor mirrors, like the Pi mirror, whatever `--link-mode` or the recorded `linkMode` says. The recorded `linkMode` itself is kept unchanged. If you type `--link-mode symlink` on a vendored install with Claude Code or Cursor selected, the run prints one warning that the mirrors are copied anyway.
+
+- **Hand-changed entries are backed up first.** Before the installer replaces a mirror entry that is neither an identical framework copy nor its own recorded copy, it copies that entry to `.claude/pre-agent-collections-backup/skills/` or `.cursor/pre-agent-collections-backup/skills/` and prints one summary line per mirror. Review the backup, then delete the folder; do not commit it. A symlink left by an older installer is only unlinked and replaced by a copy, with no backup.
+- **Commit the manifests.** The installer records a content hash of each copy it made in `.agent-collections/claude-skills-mirror.json` and `.agent-collections/cursor-skills-mirror.json`, so a later run can tell its own outdated copy from a hand edit. Commit both files with the mirror. The hashes ignore CRLF vs LF line endings, so they are the same on Windows, macOS and Linux.
 
 After every run the installer checks that each skill has a readable `SKILL.md` in those folders. If any is missing, the run **fails** and lists them (`missing: .claude/skills/<name>/SKILL.md`). Fix it by re-running with copies instead of links:
 
@@ -320,6 +325,8 @@ Skip this section on a first install. Expand only when your team needs vendor mo
 | **Submodule** | `--vendor submodule` | Common team default — pin a release tag; the parent repository records its commit |
 | **Copy** | `--vendor copy` | Tree under `vendor/agent-collections/` |
 
+In both vendored modes the `.claude/skills/` and `.cursor/skills/` mirrors are always copies, whatever `--link-mode` says — see [Skills mirror](#skills-mirror).
+
 **After a submodule install (teammates):** clone the app repo, then run these commands from the project root:
 
 ```bash
@@ -351,7 +358,7 @@ To move the pin to a newer release, see [Keeping a team submodule pin in sync](#
 | `--agents` | `cursor`, `claude`, `pi`, `opencode` (opencode = placeholder; pi = [Pi coding agent](#pi-coding-agent)) |
 | `--mcp-servers` | Comma-separated ids; without it + `--non-interactive` → `eversis-collections` only |
 | `--profile` | `frontend` \| `backend` \| `fullstack` |
-| `--link-mode` | `auto` \| `symlink` \| `copy` (a skill whose link fails is copied instead — see [Skills mirror](#skills-mirror)) |
+| `--link-mode` | `auto` \| `symlink` \| `copy` (a skill whose link fails is copied instead — see [Skills mirror](#skills-mirror)). Applies to local installs only; vendored skills mirrors are always copies |
 | `--sync` | Refresh framework-managed surfaces |
 | `--upgrade` | Reuse selection (fail-safe if missing/corrupt) |
 | `--non-interactive` | No prompts — defaults + flags |
