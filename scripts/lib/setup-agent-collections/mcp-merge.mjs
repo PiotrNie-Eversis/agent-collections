@@ -70,74 +70,62 @@ const regenerateEversis =
     Object.prototype.hasOwnProperty.call(existing?.mcpServers ?? {}, 'eversis-collections'));
 if (regenerateEversis) {
   const composeFile = 'docker-compose.yml';
-  if (host === 'pi') {
-    // Pi expands ${VAR} only in env / headers — never in command /
-    // args — has no ${workspaceFolder} and never sets CLAUDE_PROJECT_DIR. Stdio
-    // servers inherit the session directory, which may be a subdirectory, so a
-    // bash -c locator walks up from $PWD to the nearest directory containing
-    // .pi/ (the project root). Every ${...} below lives inside the bash script
-    // string and is expanded by bash, not by Pi.
-    const findRoot = [
-      'd="$PWD";',
-      'while [ "$d" != "/" ] && [ ! -d "$d/.pi" ]; do d="$(dirname "$d")"; done;',
-      'if [ ! -d "$d/.pi" ]; then echo "eversis-collections: no .pi/ directory above $PWD" >&2; exit 1; fi;',
-    ];
-    let script;
-    if (useRelative) {
-      // Vendored: exec the committed wrapper (it derives the consumer root and
-      // the vendored compose file from its own location).
-      script = [
-        ...findRoot,
-        'if [ ! -f "$d/scripts/run-eversis-collections-mcp.sh" ]; then echo "eversis-collections: missing $d/scripts/run-eversis-collections-mcp.sh" >&2; exit 1; fi;',
-        'exec "$d/scripts/run-eversis-collections-mcp.sh"',
-      ].join(' ');
-    } else {
-      // Local: the framework checkout lives outside the repo. GUI-launched
-      // shells may not inherit AGENT_COLLECTIONS_HOME, so the path resolved by
-      // the installer is baked in as the bash default (escaped for a
-      // double-quoted bash word).
-      // A backslash cannot escape "}" inside a double-quoted ${VAR:-word}
-      // (bash keeps the backslash), so a path containing "}", '"', "$", "`"
-      // or "\" is first assigned, single-quoted, to ac_home and the default
-      // becomes $ac_home. Plain paths keep the readable inline default.
-      const needsIndirection = /[}"$`\\]/.test(collections);
-      const bashDefault = needsIndirection ? '$ac_home' : collections;
-      const homeAssign = needsIndirection
-        ? [`ac_home='${collections.replace(/'/g, "'\\''")}';`]
-        : [];
-      script = [
-        ...homeAssign,
-        ...findRoot,
-        `CONSUMER_PROJECT_ROOT="$d" exec docker compose -f "\${AGENT_COLLECTIONS_HOME:-${bashDefault}}/${composeFile}" run --rm -T eversis-collections`,
-      ].join(' ');
-    }
+  if ((host === 'claude' || host === 'pi') && useRelative) {
+    // Vendored Claude Code and vendored Pi: one object for both hosts, so the
+    // two committed files cannot drift. .mcp.json and .pi/mcp.json are
+    // committed and shared by teammates on Windows, macOS and Linux, so the
+    // entry must not depend on the OS of whoever ran the installer last.
+    // docker is a real executable on every OS (docker.exe on Windows), so
+    // calling it directly needs no shell: no bash resolved through PATH (on
+    // Windows often the WSL relay) and no cmd.
+    // - The relative -f is resolved by the docker process against its cwd.
+    //   Claude Code sets it to the project root; a session started in a
+    //   subfolder gets a Compose "no such file" error instead of a wrong mount.
+    //   Pi reads .pi/mcp.json only from the session folder (no walk-up) and
+    //   spawns the server there without a shell, so its cwd is always the
+    //   folder that holds .pi/ — the project root.
+    // - Compose resolves the relative CONSUMER_PROJECT_ROOT against the folder
+    //   of the -f file (vendor/agent-collections/), so ../.. is the project
+    //   root whatever the cwd.
+    // - No ${...} token: Claude Code expands ${VAR} at config time, and on the
+    //   VS Code extension CLAUDE_PROJECT_DIR is empty there. Pi expands only
+    //   "$" in env values and "~" in command / args; this entry has neither.
     picked['eversis-collections'] = {
-      command: 'bash',
-      args: ['-c', script],
+      command: 'docker',
+      args: [
+        'compose',
+        '-f',
+        `vendor/agent-collections/${composeFile}`,
+        'run',
+        '--rm',
+        '-T',
+        'eversis-collections',
+      ],
       type: 'stdio',
+      env: {
+        CONSUMER_PROJECT_ROOT: '../..',
+      },
     };
-  } else if (host === 'claude' && useRelative) {
-    // Vendored Claude: do not put ${CLAUDE_PROJECT_DIR:-.} in committed JSON —
-    // config-time ${VAR} expansion leaves it empty on the VS Code extension.
-    // Use bash -c with a bare $CLAUDE_PROJECT_DIR token (no braces) plus an
-    // upward walk so the spawn env / cwd can still find the wrapper script.
-    const locator = [
-      'if [ -n "$CLAUDE_PROJECT_DIR" ] && [ -f "$CLAUDE_PROJECT_DIR/scripts/run-eversis-collections-mcp.sh" ]; then',
-      'exec "$CLAUDE_PROJECT_DIR/scripts/run-eversis-collections-mcp.sh";',
-      'fi;',
-      'd="$PWD";',
-      'for _ in 1 2 3 4 5 6 7 8; do',
-      'if [ -f "$d/scripts/run-eversis-collections-mcp.sh" ] && [ -f "$d/vendor/agent-collections/docker-compose.yml" ]; then',
-      'exec "$d/scripts/run-eversis-collections-mcp.sh";',
-      'fi;',
-      'd="$(dirname "$d")";',
-      'done;',
-      'exit 1',
-    ].join(' ');
+  } else if (host === 'pi') {
+    // Local Pi: the framework checkout lives outside the repo. Pi spawns the
+    // server without a shell, in the session folder (the project root, since
+    // Pi reads .pi/mcp.json only from there), and never expands ${VAR} in
+    // command / args. So the framework path the installer resolved is written
+    // in literally: a run-time AGENT_COLLECTIONS_HOME override does not apply;
+    // after moving the framework, run the installer again.
+    // - CONSUMER_PROJECT_ROOT is the absolute project root: Compose would
+    //   resolve a relative value against the folder of the -f file, which here
+    //   is the framework checkout, not the project.
+    // - Pi expands $NAME / ${NAME} in env values and reads "$$" as a literal
+    //   "$", so every "$" in the path is written as "$$". Pi runs a value that
+    //   starts with "!" as a shell command; an absolute path never does.
     picked['eversis-collections'] = {
-      command: 'bash',
-      args: ['-c', locator],
+      command: 'docker',
+      args: ['compose', '-f', `${collections}/${composeFile}`, 'run', '--rm', '-T', 'eversis-collections'],
       type: 'stdio',
+      env: {
+        CONSUMER_PROJECT_ROOT: targetDir.replace(/\$/g, '$$$$'),
+      },
     };
   } else {
     let cmdPath;
@@ -203,21 +191,16 @@ if (host === 'pi') {
   // Other catalog servers are copied as-is for Pi. Fail instead of writing an
   // entry whose command / args still carry a host variable Pi never expands
   // there (${workspaceFolder}, ${env:X}, CLAUDE_PROJECT_DIR, any ${...}). The
-  // eversis-collections bash script is exempt only for its
-  // ${AGENT_COLLECTIONS_HOME:-...} default, which bash (not Pi) expands, and
-  // its single-quoted ac_home='...' framework path (literal to bash).
+  // eversis-collections entry built above is skipped: it is shell-free and its
+  // only variable text is the literal framework path, which Pi never expands
+  // in args (a path that happens to contain "${" is not a host variable).
   const offending = [];
   for (const [id, cfg] of Object.entries(picked)) {
+    if (id === 'eversis-collections') continue;
     const values = [];
     if (typeof cfg.command === 'string') values.push(cfg.command);
     if (Array.isArray(cfg.args)) values.push(...cfg.args.filter((a) => typeof a === 'string'));
-    for (const raw of values) {
-      const value =
-        id === 'eversis-collections'
-          ? raw
-              .replace(/^ac_home='(?:[^']|'\\'')*'; /, '')
-              .replace(/\$\{AGENT_COLLECTIONS_HOME:-(?:\\.|[^}])*\}/g, '')
-          : raw;
+    for (const value of values) {
       if (value.includes('${') || value.includes('CLAUDE_PROJECT_DIR')) {
         offending.push(id);
         break;

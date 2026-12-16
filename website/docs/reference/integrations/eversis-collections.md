@@ -105,7 +105,7 @@ Read, list, and refresh **domain context** — durable, cross-task knowledge (a 
 
 ### Word (Business Manager Docs)
 
-**Docx paths:** Pass a **project-relative** path under the consumer project (container `/workspace`), e.g. `.playwright-mcp/backups/file.docx`. Host absolute paths (`/Users/...`) are not visible inside the MCP container. `/workspace` is the consumer project only when `.agent-collections/install-selection.json` is present (same rule as domain context); without it, resolution falls back to the image cwd. Cursor sets host MCP `env.CONSUMER_PROJECT_ROOT`; vendored Claude Code relies on `scripts/run-eversis-collections-mcp.sh` for the same mount; Pi's `.pi/mcp.json` locator sets it to the nearest folder containing `.pi/`.
+**Docx paths:** Pass a **project-relative** path under the consumer project (container `/workspace`), e.g. `.playwright-mcp/backups/file.docx`. Host absolute paths (`/Users/...`) are not visible inside the MCP container. `/workspace` is the consumer project only when `.agent-collections/install-selection.json` is present (same rule as domain context); without it, resolution falls back to the image cwd. Cursor sets host MCP `env.CONSUMER_PROJECT_ROOT`; vendored Claude Code sets it to `../..` (the project root, resolved against `vendor/agent-collections/`); vendored Pi sets the same `../..`, and local Pi sets the absolute project root.
 
 #### `generate_summary_map`
 
@@ -230,11 +230,30 @@ Enable **`eversis-collections`** in **Cursor → Settings → MCP**, then restar
 `docker-compose.yml` bind-mounts **two** separate volumes: `.:/repo` (the framework checkout, resolved relative to `docker-compose.yml`'s own directory — the `-f` path is what points Compose at that file) and `${CONSUMER_PROJECT_ROOT:-${PWD}}:/workspace` (your consumer project). How `CONSUMER_PROJECT_ROOT` is set depends on the host:
 
 - **Cursor** — the installer writes it into MCP `env` as `${workspaceFolder}`.
-- **Vendored Claude Code** (copy or submodule under `vendor/` — a copy of the framework inside your repo) — `.mcp.json` starts `bash -c`, which execs `scripts/run-eversis-collections-mcp.sh`. That script sets `CONSUMER_PROJECT_ROOT` from its own location (the parent of `scripts/`) and points Compose at `vendor/agent-collections/docker-compose.yml`. Do not treat `${CLAUDE_PROJECT_DIR:-.}` as the portable vendored fix.
+- **Vendored Claude Code** (copy or submodule under `vendor/` — a copy of the framework inside your repo) — `.mcp.json` runs `docker` directly: `"command": "docker"`, `"args": ["compose", "-f", "vendor/agent-collections/docker-compose.yml", "run", "--rm", "-T", "eversis-collections"]`, `"env": {"CONSUMER_PROJECT_ROOT": "../.."}`. The entry is the same on Windows, macOS and Linux: there is no shell, no `${…}` token and no helper script, so the OS of the installer run does not matter. Compose uses the folder of the `-f` file (`vendor/agent-collections/`) as its project folder and resolves the relative `../..` against it, so `/workspace` is the project root. Do not replace `../..` with `${CLAUDE_PROJECT_DIR:-.}`.
+  - **Start Claude Code in the project root.** The `-f` path is relative, so Compose looks for it in the folder where Claude Code starts the server. Claude Code finds `.mcp.json` from a subfolder too (it reads it from a parent folder), but it starts the server in the session folder. From a subfolder Compose prints `open <root>/<subfolder>/vendor/agent-collections/docker-compose.yml: no such file or directory` and Claude Code shows "Connection closed". If you need sessions in a subfolder, add the local entry in [Claude Code sessions in a subfolder](#claude-code-sessions-in-a-subfolder).
 - **Absolute (non-vendored) Claude Code** — still uses MCP `env` `${CLAUDE_PROJECT_DIR:-.}` and a baked `AGENT_COLLECTIONS_HOME` fallback on the `-f` path.
-- **Pi** (opt-in, `.pi/mcp.json`) — Pi does not expand `${VAR}` in `command` / `args`, so the entry is `bash -c` with a locator that walks up from `$PWD` to the nearest folder containing `.pi/` (the project root). **Vendored:** it execs that root's `scripts/run-eversis-collections-mcp.sh` (same wrapper as Claude Code). **Local:** it runs `CONSUMER_PROJECT_ROOT=<root> docker compose -f "${AGENT_COLLECTIONS_HOME:-<framework path>}/docker-compose.yml" run --rm -T eversis-collections` — bash, not Pi, expands that default. Pi reads `.pi/mcp.json` only after project trust; check it with `pi mcp list`.
+- **Pi** (opt-in, `.pi/mcp.json`) — Pi starts the server with `docker` directly, without a shell, so the entry holds no `${…}` token and no helper script.
+  - **Vendored:** the same entry as vendored Claude Code above (`-f vendor/agent-collections/docker-compose.yml`, `CONSUMER_PROJECT_ROOT` `../..`), identical on Windows, macOS and Linux.
+  - **Local:** `-f <framework path>/docker-compose.yml` and `env.CONSUMER_PROJECT_ROOT` set to the absolute project root. Pi expands `$` in `env`, so each `$` in the root is written as `$$`. On Windows the installer writes both paths as `C:/...` paths. `AGENT_COLLECTIONS_HOME` is not read when Pi starts the server, so re-run the installer after you move the framework. A local-mode `.pi/mcp.json` holds this machine's paths; do not commit it.
+  - **Start Pi in the project root.** Pi reads `.pi/mcp.json` (and all of `.pi/`) only from the folder it starts in; it does not look in parent folders. A session started in a subfolder gets no project MCP server, skills or prompts.
+  - Pi reads `.pi/mcp.json` only after project trust; check it with `pi mcp list`.
 
 `${PWD}` is only a fallback (`PWD` is often the compose-file directory when `-f` is `vendor/agent-collections/docker-compose.yml`). Domain-context tools read `docs/context/` through `/workspace`, not `/repo`, and only treat `/workspace` as the project when `install-selection.json` is there. See [Domain Context (SSOT)](../../domain-context) and [MCP Setup](../../getting-started/mcp-setup#domain-context-needs-the-project-volume-not-just-the-framework-volume).
+
+#### Claude Code sessions in a subfolder {#claude-code-sessions-in-a-subfolder}
+
+The vendored entry works only when Claude Code starts in the project root. To use the server in sessions started in a subfolder, add a local-scope entry with an absolute `-f` path. Run this once in the project root:
+
+```bash
+claude mcp add --scope local eversis-collections -e CONSUMER_PROJECT_ROOT=../.. -- docker compose -f "$PWD/vendor/agent-collections/docker-compose.yml" run --rm -T eversis-collections
+```
+
+- An entry added in the project root also applies to sessions started in its subfolders.
+- Keep the server name before `-e`. `-e` takes several values, so `-e CONSUMER_PROJECT_ROOT=../.. eversis-collections` fails with "Invalid environment variable format".
+- **Windows:** in Git Bash `$PWD` gives a `/c/...` path. Use the Windows path instead, with forward slashes, for example `C:/path/to/project/vendor/agent-collections/docker-compose.yml`, or run the command in PowerShell, where `$PWD` is a Windows path.
+- Claude Code stores local entries per project path. On Windows the drive-letter case must match how the project is opened: VS Code opens `c:/Users/...`, while a PowerShell run may store `C:/Users/...`.
+- A local entry overrides the project entry in `.mcp.json`. Remove it when you no longer need it: `claude mcp remove --scope local eversis-collections`.
 
 ### Consumer project (framework outside workspace)
 
@@ -242,7 +261,7 @@ Enable **`eversis-collections`** in **Cursor → Settings → MCP**, then restar
 2. Bootstrap with `setup-agent-collections.sh --build-mcp` — see [Installation — Step 2](../../getting-started/installation#step-2--install-into-your-project).
 3. Enable **`eversis-collections`** in Cursor MCP settings, approve the project server when Claude Code asks, or trust the project in Pi. Then restart the agent.
 
-The setup script writes `docker compose -f ${env:AGENT_COLLECTIONS_HOME}/docker-compose.yml run --rm -T eversis-collections` in your project's `.cursor/mcp.json` (local mode) — the `-f` path is the only place `AGENT_COLLECTIONS_HOME` is used; Compose resolves the `.:/repo` bind mount relative to that file's own directory. For Cursor, the second volume uses host `CONSUMER_PROJECT_ROOT` `${workspaceFolder}`. Absolute (non-vendored) Claude Code still uses `${CLAUDE_PROJECT_DIR:-.}` in MCP `env`. Vendored Claude uses the wrapper above, not an env token. Pi uses the `bash -c` locator above. `${PWD}` is only a fallback. Export `AGENT_COLLECTIONS_HOME` where the Cursor process can see it — see [Installation](../../getting-started/installation).
+The setup script writes `docker compose -f ${env:AGENT_COLLECTIONS_HOME}/docker-compose.yml run --rm -T eversis-collections` in your project's `.cursor/mcp.json` (local mode) — the `-f` path is the only place `AGENT_COLLECTIONS_HOME` is used; Compose resolves the `.:/repo` bind mount relative to that file's own directory. For Cursor, the second volume uses host `CONSUMER_PROJECT_ROOT` `${workspaceFolder}`. Absolute (non-vendored) Claude Code still uses `${CLAUDE_PROJECT_DIR:-.}` in MCP `env`. Vendored Claude Code uses the relative `../..` above. Vendored Pi uses the same `../..` entry; local Pi writes the absolute framework and project paths (see above). `${PWD}` is only a fallback. Export `AGENT_COLLECTIONS_HOME` where the Cursor process can see it — see [Installation](../../getting-started/installation).
 
 ## Do not register skills as Agent Skills
 

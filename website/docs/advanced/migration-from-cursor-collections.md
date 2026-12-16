@@ -39,7 +39,7 @@ bash "$AGENT_COLLECTIONS_HOME/scripts/setup-agent-collections.sh" \
 
 4. **MCP env cutover** — replace `CURSOR_COLLECTIONS_HOME` with **`AGENT_COLLECTIONS_HOME`** in MCP config for `eversis-collections`. Keep other MCP servers (Atlassian, Figma, …) unless you intentionally drop them.
 5. **Stop dual skills paths** — do not point the same skills server at both frameworks. Remove or ignore obsolete Cursor Collections symlinks for skills/prompts if the installer replaced them.
-6. **Verify** — `.agent-collections/install-selection.json` present; `eversis_skills_list` works; Cursor rules and/or `CLAUDE.md` present as selected; first Implement session succeeds. For submodule installs, teammates need `git submodule update --init --recursive`.
+6. **Verify** — `.agent-collections/install-selection.json` present; `eversis_skills_list` works; Cursor rules and/or `CLAUDE.md` present as selected; first Implement session succeeds. For submodule installs, teammates run `git submodule update --init --recursive` and build the MCP image; see [Vendor modes](../getting-started/installation#vendor-modes).
 7. **Document** — update consumer runbooks; Cursor stack in `eversis-project-stack.mdc`, Claude stack in `.claude/CLAUDE.md` (seeded once, never overwritten — Claude Code does not auto-read `AGENTS.md`); deprecate `setup-cursor-local.sh` for this repo when cutover is accepted.
 
 ## Ownership model (local / core / generated)

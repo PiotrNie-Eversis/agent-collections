@@ -70,7 +70,7 @@ If `docker` is not recognized, start Docker Desktop and wait until the engine is
 </TabItem>
 </Tabs>
 
-The installer normally writes the MCP entry for you. The Compose-based shape looks like this (Cursor uses `${env:…}` syntax; Claude Code uses `${VAR}` / `${VAR:-default}`; Pi gets a `bash -c` wrapper because it does not expand variables in `command` / `args` — the installer translates per host):
+The installer normally writes the MCP entry for you. The Compose-based shape looks like this (Cursor uses `${env:…}` syntax; Claude Code uses `${VAR}` / `${VAR:-default}`; Pi gets a direct `docker` entry with literal paths, because it does not expand variables in `command` / `args` — the installer translates per host):
 
 ```json
 "eversis-collections": {
@@ -130,7 +130,7 @@ Keep User MCP for personal tools only. Do **not** paste `templates/mcp.json` int
 1. Open a terminal in your **consumer project root**.
 2. If Installation already wrote **`.mcp.json`**, open that file (or follow your Claude Code trust/enable flow for project servers) and confirm **`eversis-collections`** is present — do not add a second entry. Optional: when your Claude Code version supports it, you can also run `claude mcp list` as a secondary check.
 3. How the server starts depends on install mode:
-   - **Vendored** (`--vendor copy` or `--vendor submodule`) — entry uses `bash -c` to run `scripts/run-eversis-collections-mcp.sh`, which sets the consumer root and Compose file under `vendor/agent-collections/`.
+   - **Vendored** (`--vendor copy` or `--vendor submodule`) — entry runs `docker compose -f vendor/agent-collections/docker-compose.yml run --rm -T eversis-collections` with `CONSUMER_PROJECT_ROOT` set to `../..` in MCP `env`. The entry is the same on Windows, macOS and Linux; it needs no Git Bash and no helper script. Start Claude Code in the project root: from a subfolder Claude Code still finds `.mcp.json`, but Compose cannot find the relative `vendor/agent-collections/docker-compose.yml` and the server shows "Connection closed". For sessions in a subfolder, add the local entry from [Claude Code sessions in a subfolder](../reference/integrations/eversis-collections#claude-code-sessions-in-a-subfolder).
    - **Absolute** (framework outside the consumer repo) — entry runs `docker compose` with `CONSUMER_PROJECT_ROOT` / `AGENT_COLLECTIONS_HOME` as written by the installer.
 4. Skills also resolve via **`.claude/skills/`** (linked by the installer), not only through MCP. Note team-enabled servers in `.claude/CLAUDE.md` if your team documents that.
 
@@ -143,9 +143,10 @@ Only add a manual Compose entry if the installer was not used. Prefer the projec
 
 1. Open a terminal in your **consumer project root** and start `pi`. When Pi asks, **grant project trust** — Pi reads `.pi/` (including `.pi/mcp.json`) only for trusted projects.
 2. If Installation already wrote **`.pi/mcp.json`**, confirm **`eversis-collections`** is listed with `pi mcp list` — do not add a second entry. A Docker-backed server may show as not connected until Docker is running; the listing itself confirms the file parsed.
-3. How the server starts: the entry runs `bash -c` with a small script that walks up from the current folder to the nearest folder containing `.pi/` (your project root), so it also works when you start Pi in a subfolder.
-   - **Vendored** (`--vendor copy` or `--vendor submodule`) — the script runs `scripts/run-eversis-collections-mcp.sh`, the same wrapper Claude Code uses.
-   - **Local** (framework outside the consumer repo) — the script runs `docker compose -f "${AGENT_COLLECTIONS_HOME:-…}/docker-compose.yml" run --rm -T eversis-collections` with `CONSUMER_PROJECT_ROOT` set to the project root. The `…` default is the framework path the installer saw, so Pi still works when `AGENT_COLLECTIONS_HOME` is not exported.
+3. How the server starts: the entry runs `docker` directly, without a shell or helper script.
+   - **Vendored** (`--vendor copy` or `--vendor submodule`) — the same entry as vendored Claude Code: `docker compose -f vendor/agent-collections/docker-compose.yml run --rm -T eversis-collections` with `CONSUMER_PROJECT_ROOT` set to `../..`. It is the same on Windows, macOS and Linux; commit `.pi/mcp.json`.
+   - **Local** (framework outside the consumer repo) — the entry holds the absolute framework path in `-f` and the absolute project root in `CONSUMER_PROJECT_ROOT`. `AGENT_COLLECTIONS_HOME` is not read when Pi starts the server, so re-run the installer after you move the framework. This `.pi/mcp.json` holds this machine's paths, so do not commit it.
+   - **Start Pi in the project root.** Pi does not read `.pi/` from a parent folder, so a session started below the project root gets no project MCP server, skills or prompts.
 4. Skills also resolve via **`.pi/skills/`** (linked by the installer), not only through MCP. After a re-sync, run `/reload` in an open Pi session.
 
 If the installer reports a Pi failure for `.pi/mcp.json` (for example an existing file that is not valid JSON), fix or remove that file and re-run with the same `--agents`. Cursor and Claude Code files are written either way.
@@ -214,6 +215,9 @@ When you are ready, add optional ids via the installer `--mcp-servers=…` list 
 | Context tools fail (`install-selection.json not found`) or wrong/empty project | Wrong folder open, or consumer root not passed into the server | Open the **consumer project root** in the editor. Re-run installer with `--upgrade --sync`. On Cursor, ensure project MCP env can resolve the workspace folder. See [project volume details](#domain-context-needs-the-project-volume-not-just-the-framework-volume). |
 | Two `eversis-collections` entries, flaky disconnect, or wrong tree | Duplicate User **and** project MCP config | Keep the **installer/project** entry; remove the duplicate from User MCP (`MCP: Open User Configuration` in Cursor). Do not merge `templates/mcp.json` into User when the project file already has the catalog. |
 | Windows: virtualization / WSL / engine will not start | Desktop engine or platform prerequisites | Follow [Prerequisites — Common problems](./prerequisites#common-problems) and your IT guidance. This page does not replace enterprise Docker setup. |
+| Windows, Claude Code: `eversis-collections` shows "Connection closed" and the log shows `execvpe(/bin/bash) failed` | An older vendored `.mcp.json` entry runs `bash` or `cmd` | Re-run the installer once with `--upgrade --sync`, commit `.mcp.json`, then reload the editor. The new entry runs `docker` directly. |
+| Claude Code, vendored: Compose says `vendor/agent-collections/docker-compose.yml` not found (`no such file or directory`) | Claude Code started outside the project root | Start Claude Code in the project root, or add the local entry with an absolute `-f` path — see [Claude Code sessions in a subfolder](../reference/integrations/eversis-collections#claude-code-sessions-in-a-subfolder). |
+| Windows, Pi: `eversis-collections` fails at start and the older `.pi/mcp.json` entry runs `bash` | On Windows, `bash` on the `PATH` is often the WSL relay, so the old entry never starts the server | Re-run the installer once with `--upgrade --sync`, commit `.pi/mcp.json` (vendored), then restart Pi. The new entry runs `docker` directly. |
 
 ### Advanced: env cutover from Cursor Collections
 
@@ -233,15 +237,15 @@ The `eversis-collections` container mounts two folders:
 - **Framework checkout** (skills live here) — always available for `eversis_skills_*`.
 - **Your consumer project** (the repo with `.agent-collections/install-selection.json` and `docs/context/`) — Compose binds `${CONSUMER_PROJECT_ROOT:-${PWD}}`. How that root is set:
   - **Cursor** — installer writes `CONSUMER_PROJECT_ROOT` into MCP `env` as `${workspaceFolder}`.
-  - **Vendored Claude Code** (copy or submodule under `vendor/`) — wrapper script sets `CONSUMER_PROJECT_ROOT` to the parent of `scripts/` (consumer root, not the vendor tree).
+  - **Vendored Claude Code** (copy or submodule under `vendor/`) — installer writes `CONSUMER_PROJECT_ROOT` to `../..` in MCP `env`. Compose resolves it against the folder of the compose file (`vendor/agent-collections/`), so it points at the project root, not the vendor tree.
   - **Absolute (non-vendored) Claude Code** — installer writes `CONSUMER_PROJECT_ROOT` to `${CLAUDE_PROJECT_DIR:-.}` in MCP `env`.
-  - **Pi** — the `bash -c` locator finds the nearest folder containing `.pi/` and uses it as the consumer root (vendored: through the wrapper script).
+  - **Pi** — vendored: the same `../..` value as vendored Claude Code; local: the absolute project root. Start Pi in the project root, because Pi reads `.pi/mcp.json` only from the folder it starts in.
   - `${PWD}` is only a fallback.
 
 Domain-context tools read and write `docs/context/` through the consumer mount, not the framework-only mount. They treat the mount as the project only when `install-selection.json` is present.
 
 :::caution Wrong directory is an error, not empty results
-If Compose still resolves the vendor checkout (no host `CONSUMER_PROJECT_ROOT`, and `PWD` is the compose-file directory), domain-context tools error with `install-selection.json not found` rather than listing the wrong tree. Fix: re-run the installer with `--upgrade --sync`. On Cursor you can set `CONSUMER_PROJECT_ROOT` on the `eversis-collections` MCP entry to `${workspaceFolder}`. Vendored Claude should rely on the wrapper script, not a hand-edited `${CLAUDE_PROJECT_DIR:-.}` env value. One session covers one repo — see [Working across the whole group yourself](../domain-context#working-across-the-whole-group-yourself) if you operate across several repos in the same GitLab group.
+If Compose still resolves the vendor checkout (no host `CONSUMER_PROJECT_ROOT`, and `PWD` is the compose-file directory), domain-context tools error with `install-selection.json not found` rather than listing the wrong tree. Fix: re-run the installer with `--upgrade --sync`. On Cursor you can set `CONSUMER_PROJECT_ROOT` on the `eversis-collections` MCP entry to `${workspaceFolder}`. Vendored Claude Code uses the installer's `../..` value; do not replace it with `${CLAUDE_PROJECT_DIR:-.}`. One session covers one repo — see [Working across the whole group yourself](../domain-context#working-across-the-whole-group-yourself) if you operate across several repos in the same GitLab group.
 :::
 
 ## Next

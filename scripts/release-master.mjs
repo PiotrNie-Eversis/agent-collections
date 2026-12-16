@@ -80,6 +80,7 @@ import process from "node:process";
 import readline from "node:readline/promises";
 import { fileURLToPath } from "node:url";
 
+import { gitBashEnv, gitBashRequiredMessage, resolveGitBash } from "./lib/git-bash.mjs";
 import {
   compareVersions,
   findUnreleased,
@@ -112,9 +113,17 @@ function git(args, { allowFailure = false } = {}) {
  * Runs release-to-master.sh, echoes its output and returns it. The returned
  * text is always the full stdout; show (default: the full stdout) chooses
  * what is printed of it. stderr is always printed in full.
+ * On Windows the script runs in Git Bash found by scripts/lib/git-bash.mjs
+ * (never bash from PATH, which is often the WSL relay), and the run stops
+ * before the spawn when Git Bash is missing; elsewhere it runs in plain bash.
  */
 function runRelease(extraArgs, show = (text) => text) {
-  const r = spawnSync("bash", ["scripts/release-to-master.sh", ...extraArgs], { encoding: "utf8" });
+  const bash = resolveGitBash();
+  if (!bash) fail(gitBashRequiredMessage("release-to-master.sh"));
+  const r = spawnSync(bash, ["scripts/release-to-master.sh", ...extraArgs], {
+    encoding: "utf8",
+    env: gitBashEnv(bash, process.env),
+  });
   const shown = r.stdout ? show(r.stdout) : "";
   if (shown) process.stdout.write(shown);
   if (r.stderr) process.stderr.write(r.stderr);

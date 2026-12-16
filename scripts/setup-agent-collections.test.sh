@@ -11,6 +11,8 @@ echo "[smoke] framework-home unit tests"
 bash "${ROOT}/scripts/lib/setup-agent-collections/framework-home.test.sh"
 echo "[smoke] selection SSOT unit tests"
 bash "${ROOT}/scripts/lib/setup-agent-collections/selection-ssot.test.sh"
+echo "[smoke] skills mirror unit tests"
+bash "${ROOT}/scripts/lib/setup-agent-collections/skills-mirror.test.sh"
 
 TARGET="${TMP}/consumer"
 mkdir -p "$TARGET"
@@ -129,22 +131,23 @@ grep -qF '.claude/skills/' "$CLAUDE_INSTALL_LOG" \
 [[ -f "${TARGET_CLAUDE}/.cursor/mcp.json" ]] && { echo "FAIL: .cursor/mcp.json should not exist for --agents=claude"; exit 1; }
 grep -qF '${env:' "${TARGET_CLAUDE}/.mcp.json" \
   && { echo "FAIL: .mcp.json still contains \${env:...} (Claude Code can't expand it)"; exit 1; }
-grep -qF '"command": "bash"' "${TARGET_CLAUDE}/.mcp.json" \
-  || { echo "FAIL: .mcp.json eversis-collections command is not bash"; exit 1; }
+# Vendored Claude Code: one direct docker entry, the same on every OS, with
+# no ${...} token (Claude Code expands those at config time) and no helper
+# file written next to it.
 node -e '
   const fs = require("fs");
-  const j = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
-  const e = j.mcpServers["eversis-collections"];
-  if (!e || e.command !== "bash" || !e.args || e.args[0] !== "-c") process.exit(1);
-  const locator = e.args[1] || "";
-  if (!locator.includes("$CLAUDE_PROJECT_DIR")) process.exit(2);
-  if (locator.includes("${CLAUDE_PROJECT_DIR")) process.exit(3);
+  const e = JSON.parse(fs.readFileSync(process.argv[1], "utf8")).mcpServers["eversis-collections"];
+  if (!e || e.command !== "docker") process.exit(1);
+  const args = ["compose", "-f", "vendor/agent-collections/docker-compose.yml", "run", "--rm", "-T", "eversis-collections"];
+  if (JSON.stringify(e.args) !== JSON.stringify(args)) process.exit(2);
+  if (!e.env || e.env.CONSUMER_PROJECT_ROOT !== "../..") process.exit(3);
+  if (JSON.stringify(e).includes("${")) process.exit(4);
 ' "${TARGET_CLAUDE}/.mcp.json" \
-  || { echo "FAIL: .mcp.json -c locator missing bare \$CLAUDE_PROJECT_DIR or still has \${CLAUDE_PROJECT_DIR"; exit 1; }
-grep -qF '${CLAUDE_PROJECT_DIR' "${TARGET_CLAUDE}/.mcp.json" \
-  && { echo "FAIL: .mcp.json still contains \${CLAUDE_PROJECT_DIR brace form"; exit 1; }
-[[ -f "${TARGET_CLAUDE}/scripts/run-eversis-collections-mcp.sh" ]] \
-  || { echo "FAIL: missing scripts/run-eversis-collections-mcp.sh for vendored Claude"; exit 1; }
+  || { echo "FAIL: .mcp.json eversis-collections is not the direct docker entry with CONSUMER_PROJECT_ROOT=../.. and no \${...}"; exit 1; }
+[[ -e "${TARGET_CLAUDE}/scripts/run-eversis-collections-mcp.sh" ]] \
+  && { echo "FAIL: vendored Claude-only install wrote scripts/run-eversis-collections-mcp.sh"; exit 1; }
+[[ -e "${TARGET_CLAUDE}/scripts/mcp-bash.cmd" ]] \
+  && { echo "FAIL: vendored Claude install wrote scripts/mcp-bash.cmd"; exit 1; }
 grep -qF 'dist/index.js' "${TARGET_CLAUDE}/.mcp.json" \
   && { echo "FAIL: .mcp.json still references the pre-Docker dist/index.js entry"; exit 1; }
 grep -qF 'vendor/agent-collections/.ai/prompts/public/' "${TARGET_CLAUDE}/CLAUDE.md" \
@@ -533,21 +536,29 @@ _assert_pi_tree() {
   # Pi: the file-exclusions extension and the merged .piignore it reads.
   grep -qF "$PI_MARKER" "${target}/.pi/extensions/eversis-file-exclusions.ts" 2>/dev/null \
     || { echo "FAIL: ${label}: missing generated .pi/extensions/eversis-file-exclusions.ts"; exit 1; }
+  # Pi: the research gate extension (refuses plan writes while research is open).
+  grep -qF "$PI_MARKER" "${target}/.pi/extensions/eversis-research-gate.ts" 2>/dev/null \
+    || { echo "FAIL: ${label}: missing generated .pi/extensions/eversis-research-gate.ts"; exit 1; }
   grep -qF '# agent-collections framework [begin]' "${target}/.piignore" 2>/dev/null \
     || { echo "FAIL: ${label}: .piignore missing or has no framework block"; exit 1; }
   grep -qxF '!.env.example' "${target}/.piignore" 2>/dev/null \
     || { echo "FAIL: ${label}: .piignore has no !.env.example line"; exit 1; }
   [[ -f "${target}/.pi/settings.json" ]] \
     || { echo "FAIL: ${label}: missing seeded .pi/settings.json"; exit 1; }
+  # Shell-free Pi entry: a direct docker compose call, never bash.
   node -e '
     const j = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8"));
     const e = j.mcpServers && j.mcpServers["eversis-collections"];
-    if (!e || e.command !== "bash" || !e.args || e.args[0] !== "-c") process.exit(1);
+    if (!e || e.command !== "docker" || !Array.isArray(e.args)) process.exit(1);
+    const a = e.args;
+    if (a.length !== 7 || a[0] !== "compose" || a[1] !== "-f" || typeof a[2] !== "string" || a[2] === "") process.exit(1);
+    if (JSON.stringify(a.slice(3)) !== JSON.stringify(["run", "--rm", "-T", "eversis-collections"])) process.exit(1);
+    if (!e.env || typeof e.env.CONSUMER_PROJECT_ROOT !== "string" || e.env.CONSUMER_PROJECT_ROOT === "") process.exit(1);
     if (j.inputs !== undefined) process.exit(2);
     const all = JSON.stringify(j);
-    if (all.includes("${workspaceFolder}") || all.includes("${env:") || all.includes("CLAUDE_PROJECT_DIR")) process.exit(3);
+    if (all.includes("${") || all.includes("CLAUDE_PROJECT_DIR")) process.exit(3);
   ' "${target}/.pi/mcp.json" \
-    || { echo "FAIL: ${label}: .pi/mcp.json missing or not the Pi bash -c shape"; exit 1; }
+    || { echo "FAIL: ${label}: .pi/mcp.json missing or not the shell-free docker compose shape"; exit 1; }
 }
 
 # PATH without the pi CLI (node, git and docker kept) — exercises the
@@ -583,8 +594,19 @@ grep -qF 'run `/reload` after a re-sync' "${TARGET_PI}/AGENTS.md" \
   || { echo "FAIL: (a) scaffolded AGENTS.md Pi notes miss the /reload step"; exit 1; }
 grep -qF 'vendor/agent-collections/.ai/prompts/public/eversis-implement.md' "${TARGET_PI}/.pi/prompts/eversis-implement.md" \
   || { echo "FAIL: (a) .pi/prompts SSOT pointer is not vendor-prefixed"; exit 1; }
-[[ -x "${TARGET_PI}/scripts/run-eversis-collections-mcp.sh" ]] \
-  || { echo "FAIL: (a) vendored Pi did not copy scripts/run-eversis-collections-mcp.sh"; exit 1; }
+node -e '
+  const e = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")).mcpServers["eversis-collections"];
+  const expected = {
+    command: "docker",
+    args: ["compose", "-f", "vendor/agent-collections/docker-compose.yml", "run", "--rm", "-T", "eversis-collections"],
+    type: "stdio",
+    env: { CONSUMER_PROJECT_ROOT: "../.." },
+  };
+  if (JSON.stringify(e) !== JSON.stringify(expected)) process.exit(1);
+' "${TARGET_PI}/.pi/mcp.json" \
+  || { echo "FAIL: (a) vendored Pi entry is not the vendored docker compose entry"; exit 1; }
+[[ -e "${TARGET_PI}/scripts/run-eversis-collections-mcp.sh" ]] \
+  && { echo "FAIL: (a) vendored Pi wrote scripts/run-eversis-collections-mcp.sh"; exit 1; }
 [[ -e "${TARGET_PI}/.cursor/commands" ]] && { echo "FAIL: (a) --agents=pi generated .cursor/commands/"; exit 1; }
 [[ -e "${TARGET_PI}/.cursor/skills" ]] && { echo "FAIL: (a) --agents=pi mirrored .cursor/skills/"; exit 1; }
 [[ -e "${TARGET_PI}/.cursor/mcp.json" ]] && { echo "FAIL: (a) --agents=pi wrote .cursor/mcp.json"; exit 1; }
@@ -698,6 +720,8 @@ bash "${ROOT}/scripts/setup-agent-collections.sh" \
   && { echo "FAIL: (c) .pi/extensions/eversis-review.ts survived Pi deselect"; exit 1; }
 [[ -e "${TARGET_CURSOR_PI}/.pi/extensions/eversis-file-exclusions.ts" ]] \
   && { echo "FAIL: (c) .pi/extensions/eversis-file-exclusions.ts survived Pi deselect"; exit 1; }
+[[ -e "${TARGET_CURSOR_PI}/.pi/extensions/eversis-research-gate.ts" ]] \
+  && { echo "FAIL: (c) .pi/extensions/eversis-research-gate.ts survived Pi deselect"; exit 1; }
 # .piignore is the person's file and stays after a Pi deselect.
 [[ -f "${TARGET_CURSOR_PI}/.piignore" ]] || { echo "FAIL: (c) Pi deselect removed .piignore"; exit 1; }
 [[ -e "${TARGET_CURSOR_PI}/.pi/eversis-state" ]] \
@@ -2079,6 +2103,74 @@ _recover_path="$(sed -n 's/^  bash \([^ ]*\) --upgrade --sync --non-interactive$
 (cd "$TARGET_VEND_RECOVER" && [[ -n "$_recover_path" && -f "$_recover_path" ]]) \
   || { echo "FAIL: (v2) printed installer path '${_recover_path}' is not a file from the project root"; exit 1; }
 
+# (v5) vendored copy install, then an upgrade run from the project root with
+# the vendored installer and no rsync on PATH. The vendored installer is its
+# own framework source, so the vendor step must not copy the framework onto
+# itself: without rsync that copy removes each framework directory before
+# copying it, which deletes .ai, adapters, scripts and templates, and the
+# single-file copies fail with "are the same file" (GNU cp) or "are identical
+# (not copied)" (BSD cp). The run exits 0 and the vendored framework is still
+# complete. The upgrade runs with no rsync on PATH, so the case behaves the
+# same whether or not the host has rsync: when the host has rsync, PATH is a
+# directory of links to every executable on the current PATH except rsync.
+# The link farm is built only when rsync is on the current PATH. When rsync is
+# already absent (for example Git Bash on Windows, where ln -s makes copies and
+# System32 sits on PATH, so a farm would be slow and large), the case runs
+# with the current PATH unchanged: it already has no rsync.
+# The check that rsync is not found uses a fresh bash under the chosen PATH,
+# so the command hash of this test shell cannot hide or fake an rsync.
+V5_PATH="$PATH"
+if command -v rsync >/dev/null 2>&1; then
+  NO_RSYNC_BIN="${TMP}/no-rsync-bin"
+  mkdir -p "$NO_RSYNC_BIN"
+  _old_ifs="$IFS"
+  IFS=':'
+  for _path_dir in $PATH; do
+    [[ -n "$_path_dir" && -d "$_path_dir" ]] || continue
+    for _exe in "$_path_dir"/*; do
+      [[ -f "$_exe" && -x "$_exe" ]] || continue
+      _exe_name="${_exe##*/}"
+      [[ "$_exe_name" == "rsync" ]] && continue
+      [[ -e "${NO_RSYNC_BIN}/${_exe_name}" || -L "${NO_RSYNC_BIN}/${_exe_name}" ]] && continue
+      ln -s "$_exe" "${NO_RSYNC_BIN}/${_exe_name}"
+    done
+  done
+  IFS="$_old_ifs"
+  V5_PATH="$NO_RSYNC_BIN"
+fi
+env PATH="$V5_PATH" bash -c 'command -v rsync' >/dev/null 2>&1 \
+  && { echo "FAIL: (v5) rsync is still on the no-rsync PATH"; exit 1; }
+TARGET_VEND_SELF="${TMP}/consumer-vendored-self-upgrade"
+mkdir -p "$TARGET_VEND_SELF"
+(cd "$TARGET_VEND_SELF" && git init -q)
+bash "${ROOT}/scripts/setup-agent-collections.sh" \
+  --collections-home "$ROOT" \
+  --target "$TARGET_VEND_SELF" \
+  --non-interactive \
+  --vendor=copy \
+  --agents=cursor \
+  --mcp-servers=eversis-collections \
+  --profile=frontend \
+  --link-mode=copy \
+  > "${TMP}/consumer-vendored-self-upgrade-install.log" 2>&1 \
+  || { echo "FAIL: (v5) vendored cursor install failed"; cat "${TMP}/consumer-vendored-self-upgrade-install.log"; exit 1; }
+VEND_SELF_LOG="${TMP}/consumer-vendored-self-upgrade.log"
+_rc=0
+(cd "$TARGET_VEND_SELF" && env -u AGENT_COLLECTIONS_HOME PATH="$V5_PATH" \
+  bash vendor/agent-collections/scripts/setup-agent-collections.sh --upgrade --sync --non-interactive) \
+  > "$VEND_SELF_LOG" 2>&1 || _rc=$?
+[[ "$_rc" -eq 0 ]] || { echo "FAIL: (v5) vendored upgrade without rsync exited ${_rc}, expected 0"; cat "$VEND_SELF_LOG"; exit 1; }
+for _d in .ai adapters scripts templates; do
+  [[ -d "${TARGET_VEND_SELF}/vendor/agent-collections/${_d}" && -n "$(ls -A "${TARGET_VEND_SELF}/vendor/agent-collections/${_d}")" ]] \
+    || { echo "FAIL: (v5) vendor/agent-collections/${_d} is missing or empty after the upgrade"; cat "$VEND_SELF_LOG"; exit 1; }
+done
+[[ -f "${TARGET_VEND_SELF}/vendor/agent-collections/scripts/setup-agent-collections.sh" ]] \
+  || { echo "FAIL: (v5) vendored installer is missing after the upgrade"; cat "$VEND_SELF_LOG"; exit 1; }
+for _msg in 'are the same file' 'are identical (not copied)' 'cannot stat'; do
+  grep -qF "$_msg" "$VEND_SELF_LOG" \
+    && { echo "FAIL: (v5) upgrade log contains '${_msg}'"; cat "$VEND_SELF_LOG"; exit 1; }
+done
+
 # (v3) "Recovery:" hint on a fresh install that stopped at the vendor step,
 # called directly with common.sh alone under set -u: agents from the typed
 # flag, MCP servers and profile not set yet → named placeholders and one line
@@ -2214,7 +2306,9 @@ _run_doctor_case "" "$DOCTOR_LOG" \
 for _line in 'Node: ' 'Framework home: ' 'Agents: claude,cursor' 'Claude skills mirror: Verified' \
   'Cursor skills mirror: Verified' 'Claude hook entry: ' 'Claude hook launcher: ' \
   'Claude hook self-test: eversis-validate-spec self-test: ok' \
-  'Claude plan review guard self-test: eversis-plan-review-guard self-test: ok' 'Doctor: all '; do
+  'Claude plan review guard self-test: eversis-plan-review-guard self-test: ok' \
+  'Claude research gate guard entry: ' \
+  'Claude research gate guard self-test: eversis-research-gate-guard self-test: ok' 'Doctor: all '; do
   grep -qF "$_line" "$DOCTOR_LOG" \
     || { echo "FAIL: (d1) --doctor output lacks '${_line}'"; cat "$DOCTOR_LOG"; exit 1; }
 done
@@ -2354,6 +2448,41 @@ bash "${ROOT}/scripts/setup-agent-collections.sh" \
 _run_doctor_case "" "$DOCTOR_LOG" \
   || { echo "FAIL: (d11) --doctor after --upgrade --sync should exit 0"; cat "$DOCTOR_LOG"; exit 1; }
 grep -qF 'FAIL' "$DOCTOR_LOG" && { echo "FAIL: (d11) --doctor after --upgrade --sync printed a FAIL line"; cat "$DOCTOR_LOG"; exit 1; }
+
+# (d12) only the research gate guard entry removed from .claude/settings.json
+# (the spec artifact hook entries stay) → exit 1, the guard entry line fails
+# naming the guard launcher, and the spec artifact entry line stays OK.
+cp "$DOCTOR_SETTINGS" "${TMP}/doctor-settings-backup.json"
+node -e '
+  const fs = require("fs");
+  const p = process.argv[1];
+  const j = JSON.parse(fs.readFileSync(p, "utf8"));
+  j.hooks.PreToolUse = j.hooks.PreToolUse.filter((e) =>
+    !(e.hooks || []).some((h) => String(h.command).includes(".claude/hooks/eversis-research-gate-guard.cjs")));
+  fs.writeFileSync(p, JSON.stringify(j, null, 2) + "\n");
+' "$DOCTOR_SETTINGS"
+_run_doctor_case "" "$DOCTOR_LOG" \
+  && { echo "FAIL: (d12) --doctor without the research gate guard entry should exit 1"; cat "$DOCTOR_LOG"; exit 1; }
+grep -F 'FAIL' "$DOCTOR_LOG" | grep -F 'Claude research gate guard entry' | grep -qF '.claude/hooks/eversis-research-gate-guard.cjs' \
+  || { echo "FAIL: (d12) --doctor did not name the missing research gate guard entry"; cat "$DOCTOR_LOG"; exit 1; }
+grep -F 'FAIL' "$DOCTOR_LOG" | grep -qF 'Claude hook entry' \
+  && { echo "FAIL: (d12) --doctor blamed the intact spec artifact hook entries"; cat "$DOCTOR_LOG"; exit 1; }
+cp "${TMP}/doctor-settings-backup.json" "$DOCTOR_SETTINGS"
+
+# (d13) the gate-state reader next to the guard deleted → exit 1, the guard
+# self-test line fails (the guard cannot load its reader).
+DOCTOR_GATE_READER="${TARGET_DOCTOR}/.claude/hooks/eversis-gate-state.cjs"
+[[ -f "$DOCTOR_GATE_READER" ]] || { echo "FAIL: (d13) install lacks .claude/hooks/eversis-gate-state.cjs"; exit 1; }
+mv "$DOCTOR_GATE_READER" "${TMP}/doctor-gate-reader-backup.cjs"
+_run_doctor_case "" "$DOCTOR_LOG" \
+  && { echo "FAIL: (d13) --doctor without the gate-state reader should exit 1"; cat "$DOCTOR_LOG"; exit 1; }
+grep -F 'FAIL' "$DOCTOR_LOG" | grep -qF 'Claude research gate guard self-test' \
+  || { echo "FAIL: (d13) --doctor did not fail the research gate guard self-test"; cat "$DOCTOR_LOG"; exit 1; }
+mv "${TMP}/doctor-gate-reader-backup.cjs" "$DOCTOR_GATE_READER"
+
+# (d14) everything restored → healthy again.
+_run_doctor_case "" "$DOCTOR_LOG" \
+  || { echo "FAIL: (d14) --doctor after restoring the guard entry and reader should exit 0"; cat "$DOCTOR_LOG"; exit 1; }
 
 if [[ "$ELAPSED" -gt 300 ]]; then
   echo "WARN: smoke exceeded 5 minutes (${ELAPSED}s)"

@@ -183,10 +183,10 @@ bash "$AGENT_COLLECTIONS_HOME/scripts/setup-agent-collections.sh" \
 | Mode | Flag | Notes |
 |------|------|-------|
 | **Local** | (default) | Framework stays outside the consumer repo; set `AGENT_COLLECTIONS_HOME` |
-| **Submodule** | `--vendor submodule` | **TASK / team default** — teammates: `git submodule update --init --recursive` |
+| **Submodule** | `--vendor submodule` | **TASK / team default** — teammates: `git submodule update --init --recursive`, then build the MCP image with `docker compose -f vendor/agent-collections/docker-compose.yml build eversis-collections` ([teammate steps](./website/docs/getting-started/installation.mdx#vendor-modes)) |
 | **Copy** | `--vendor copy` | Vendors tree under `vendor/agent-collections/` |
 
-Useful flags: `--collections-home`, `--target DIR` (project folder), `--vendor submodule|copy`, `--link-mode auto|symlink|copy`, `--sync`, `--upgrade`, `--agents`, `--mcp-servers`, `--profile frontend|backend|fullstack`, `--project-name NAME` (name of `docs/context/<NAME>/`), `--gitignore-agent-artifacts` (local mode only: gitignore `docs/specs/*/` and `docs/context/*/`), `--force` (run even when the framework home looks incomplete), `--doctor` (read-only health check of an existing install, then exit), `--build-mcp` (force MCP rebuild), `--ssot-source URL` / `--ssot-branch NAME` (seed `docs/context/global/` from a shared domain-context repo, best-effort — never blocks install), `--confluence-space-key KEY` (optional — records the key; a person runs `eversis-import-confluence-knowledge` later).
+Useful flags: `--collections-home`, `--target DIR` (project folder), `--vendor submodule|copy`, `--link-mode auto|symlink|copy` (local installs only; vendored skills mirrors are always copies), `--sync`, `--upgrade`, `--agents`, `--mcp-servers`, `--profile frontend|backend|fullstack`, `--project-name NAME` (name of `docs/context/<NAME>/`), `--gitignore-agent-artifacts` (local mode only: gitignore `docs/specs/*/` and `docs/context/*/`), `--force` (run even when the framework home looks incomplete), `--doctor` (read-only health check of an existing install, then exit), `--build-mcp` (force MCP rebuild), `--ssot-source URL` / `--ssot-branch NAME` (seed `docs/context/global/` from a shared domain-context repo, best-effort — never blocks install), `--confluence-space-key KEY` (optional — records the key; a person runs `eversis-import-confluence-knowledge` later).
 
 Interactive wizard (TTY) prompts for agents × domain profile × MCP servers — **no `--build-mcp` required** for the MCP checklist. Re-runs are idempotent; partial failures list completed vs failed steps with recovery hints.
 
@@ -218,6 +218,8 @@ bash scripts/setup-agent-collections.sh --upgrade --sync --non-interactive
 ```
 
 Reuses agents / MCP / profile / vendor / link / `ssot.externalSsotRepo` (and `ssot.confluenceSpaceKey`) from selection. Omit `--ssot-source` to keep the recorded domain-context URL; pass an empty value (`--ssot-source ""` or `--ssot-source=`) to clear it. Missing or corrupt selection **fails** with wizard instructions (no invented full install). Project-owned paths are not overwritten without opt-in (see below).
+
+Vendored installs (`submodule` / `copy`) always copy the `.claude/skills/eversis-*` and `.cursor/skills/eversis-*` mirrors, like `.pi/skills/`, whatever `--link-mode` or the recorded `linkMode` says, so the committed mirror is the same on every OS; local installs follow `--link-mode`. Hand-changed mirror entries are first copied to `.claude/pre-agent-collections-backup/skills/` / `.cursor/pre-agent-collections-backup/skills/` (review, then delete; do not commit), and the installer records its copies in `.agent-collections/claude-skills-mirror.json` / `.agent-collections/cursor-skills-mirror.json` (commit them). Details: [Skills mirror](./website/docs/getting-started/installation.mdx#skills-mirror).
 
 Per-field contract (`--upgrade`, and `--sync` whenever the record exists): an explicit `--agents`, `--mcp-servers`, `--profile`, `--vendor` or `--link-mode` **replaces** the recorded value (spaces in lists are ignored); an omitted flag **keeps** it. An explicit empty `--vendor=` (or `--vendor ""`) also counts as an override and switches a recorded `submodule` / `copy` install to `local` mode. Without `--agents`, adapters whose framework-generated files are already on disk (marker-bearing `CLAUDE.md` / `.claude/commands/eversis-*.md`, `.cursor/commands/eversis-*.md` / `.cursor/rules/eversis-*.mdc`, `.pi/APPEND_SYSTEM.md`) are kept even if the record lacks them; a hand-written `CLAUDE.md` does not enable Claude.
 
@@ -308,7 +310,7 @@ docker compose build eversis-collections
 Enable **`eversis-collections`** in Settings → MCP and restart the agent tool.
 
 - **Skills** — `eversis_skills_list` / `eversis_skills_get` load `.ai/skills/`
-- **Domain context** — `eversis_context_get` / `eversis_context_list` / `eversis_context_sync` read/refresh consumer-project domain knowledge under `docs/context/` (project-level and shared `domain-context`, when configured with `--ssot-source`); requires the consumer project mounted as `/workspace` via `CONSUMER_PROJECT_ROOT`, not just `AGENT_COLLECTIONS_HOME`. Cursor: the installer writes `${workspaceFolder}` into MCP `env`. Vendored Claude Code: committed `scripts/run-eversis-collections-mcp.sh` sets `CONSUMER_PROJECT_ROOT` from the script location (parent of `scripts/`). Absolute (non-vendored) Claude Code still uses MCP `env` `${CLAUDE_PROJECT_DIR:-.}`. Pi: a `bash -c` locator walks up from `$PWD` to the directory containing `.pi/` and sets `CONSUMER_PROJECT_ROOT` there (vendored: via the same wrapper script). Compose falls back to `${PWD}` only when that root is unset
+- **Domain context** — `eversis_context_get` / `eversis_context_list` / `eversis_context_sync` read/refresh consumer-project domain knowledge under `docs/context/` (project-level and shared `domain-context`, when configured with `--ssot-source`); requires the consumer project mounted as `/workspace` via `CONSUMER_PROJECT_ROOT`, not just `AGENT_COLLECTIONS_HOME`. Cursor: the installer writes `${workspaceFolder}` into MCP `env`. Vendored Claude Code: `.mcp.json` runs `docker compose -f vendor/agent-collections/docker-compose.yml …` with `CONSUMER_PROJECT_ROOT` `../..` in MCP `env`, which Compose resolves against `vendor/agent-collections/`, so it names the project root. Absolute (non-vendored) Claude Code still uses MCP `env` `${CLAUDE_PROJECT_DIR:-.}`. Vendored Pi: `.pi/mcp.json` holds the same `../..` entry as vendored Claude Code. Local Pi: `CONSUMER_PROJECT_ROOT` is the absolute project root. Start Pi in the project root, because Pi reads `.pi/` only from the folder it starts in. Compose falls back to `${PWD}` only when that root is unset
 - **Word tools** — used by BA docs prompts when that workflow is in scope
 - Tool reference: [`mcp/eversis-collections-mcp/README.md`](./mcp/eversis-collections-mcp/README.md)
 
@@ -408,7 +410,7 @@ scripts/              # setup-agent-collections.sh (+ lib/); release-version.mjs
                       # release-to-master.sh, check-release-tree.sh (develop → master); sync-changelog.mjs,
                       # validate-spec-artifacts.mjs
 templates/            # AGENTS, stack, mcp.json seeds, Claude templates (claude-CLAUDE.template.md,
-                      # claude-settings.json), MCP launcher (run-eversis-collections-mcp.sh)
+                      # claude-settings.json)
 website/              # Docusaurus docs site (Vercel: agent-collections.vercel.app)
 AGENTS.md             # Reference agent entry map
 docs/architecture/    # Mapping, isolation, AGENTS standard, selection, WF/WNF

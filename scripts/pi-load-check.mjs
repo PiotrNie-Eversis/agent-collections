@@ -61,6 +61,8 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
+import { gitBashEnv, gitBashRequiredMessage, prependToPath, resolveGitBash } from "./lib/git-bash.mjs";
+
 const __filename = fileURLToPath(import.meta.url);
 const REPO_ROOT = path.resolve(path.dirname(__filename), "..");
 const INSTALLER = path.join(REPO_ROOT, "scripts", "setup-agent-collections.sh");
@@ -465,13 +467,18 @@ exit 1
 `;
 
 function runInstaller(projectDir, installBin, logFile) {
+  // On Windows the installer runs in Git Bash (never bash from PATH, which is
+  // often the WSL relay); elsewhere in plain bash. installBin stays first on PATH.
+  const bash = resolveGitBash();
+  if (!bash) throw new SetupError(gitBashRequiredMessage("the installer"));
   fs.mkdirSync(projectDir, { recursive: true });
   const git = spawnSync("git", ["init", "-q"], { cwd: projectDir, encoding: "utf8" });
   if (git.status !== 0) throw new SetupError(`git init failed in ${projectDir}: ${git.stderr}`);
-  const env = { ...process.env, PATH: `${installBin}${path.delimiter}${process.env.PATH ?? ""}` };
+  const env = { ...process.env };
   delete env.AGENT_COLLECTIONS_HOME;
+  const childEnv = prependToPath(gitBashEnv(bash, env), [installBin]);
   const result = spawnSync(
-    "bash",
+    bash,
     [
       INSTALLER,
       "--collections-home",
@@ -485,7 +492,7 @@ function runInstaller(projectDir, installBin, logFile) {
       "--profile=frontend",
       "--link-mode=copy",
     ],
-    { cwd: REPO_ROOT, env, encoding: "utf8", maxBuffer: 64 * 1024 * 1024 },
+    { cwd: REPO_ROOT, env: childEnv, encoding: "utf8", maxBuffer: 64 * 1024 * 1024 },
   );
   const log = `${result.stdout ?? ""}${result.stderr ?? ""}`;
   fs.writeFileSync(logFile, log);

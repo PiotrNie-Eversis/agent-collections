@@ -14,6 +14,9 @@ merge_claude_settings() {
   # the merge adds the framework PreToolUse (Bash) and PostToolUse
   # (Write|Edit|MultiEdit|Bash) entries only when it exists.
   local hook_launcher="${TARGET_DIR}/.claude/hooks/eversis-validate-spec.cjs"
+  # Written by the same sync; the merge adds the framework PreToolUse
+  # (Write|Edit|MultiEdit) research gate guard entry only when it exists.
+  local guard_launcher="${TARGET_DIR}/.claude/hooks/eversis-research-gate-guard.cjs"
 
   # Prefer this consumer's own merged .claudeignore (written earlier in the
   # same run by merge_ignore_triad); fall back to the framework's copy for
@@ -43,6 +46,7 @@ merge_claude_settings() {
     CS_MCP_JSON_PATH="${TARGET_DIR}/.mcp.json" \
     CS_SERVER_LIST_PATH="${LIB_DIR}/mcp-server-list.json" \
     CS_HOOK_LAUNCHER_PATH="$hook_launcher" \
+    CS_GUARD_LAUNCHER_PATH="$guard_launcher" \
     node "$merge_mjs"
   )" || die "Failed to build/merge ${settings_file}."
 
@@ -53,12 +57,18 @@ merge_claude_settings() {
   if [[ -f "$hook_launcher" ]]; then
     log_ok "Wrote ${settings_file} (permissions.deny + enabledMcpjsonServers + spec artifact hook entries PreToolUse + PostToolUse refreshed)."
   else
-    log_ok "Wrote ${settings_file} (permissions.deny + enabledMcpjsonServers refreshed; no hook launcher in .claude/hooks/, framework hook entries not set)."
+    log_ok "Wrote ${settings_file} (permissions.deny + enabledMcpjsonServers refreshed; no spec artifact hook launcher in .claude/hooks/, its PreToolUse + PostToolUse entries not set)."
+  fi
+  if [[ -f "$guard_launcher" ]]; then
+    log_ok "Research gate guard entry (PreToolUse Write|Edit|MultiEdit) set in ${settings_file}."
+  else
+    log_ok "No research gate guard launcher in .claude/hooks/; its PreToolUse entry is not set in ${settings_file}."
   fi
 }
 
 # Claude deselected: drop only the framework PreToolUse and PostToolUse
-# entries (and a PreToolUse / PostToolUse / hooks key the removal empties)
+# entries — the two spec artifact hook entries and the research gate guard
+# entry — (and a PreToolUse / PostToolUse / hooks key the removal empties)
 # from .claude/settings.json.
 # permissions, enabledMcpjsonServers and every consumer hook stay as they
 # are. No-op when the file is absent; the file is rewritten only when an
@@ -87,5 +97,5 @@ remove_claude_framework_hook() {
   [[ "$before" == "$after" ]] && return 0
 
   echo "$updated" > "$settings_file"
-  log_ok "Removed the framework spec artifact hook from ${settings_file} (Claude not in --agents)."
+  log_ok "Removed the framework hook entries (spec artifact hook, research gate guard) from ${settings_file} (Claude not in --agents)."
 }

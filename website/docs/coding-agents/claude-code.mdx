@@ -73,7 +73,9 @@ Each stage shows what the process does and which Claude Code tools do the work. 
 | `.claude/agents/eversis-*.md` | The four role subagents — see [Role subagents](#role-subagents) |
 | `.claude/hooks/eversis-validate-spec.cjs` | The spec artifact hook, run after file writes and around shell (Bash) commands — see [Spec artifact hook](#spec-artifact-hook) |
 | `.claude/hooks/eversis-plan-review-guard.cjs` | The Plan Reviewer write guard, run only by the Plan Reviewer's own agent file — see [Plan review and approval](#plan-review) |
-| `.claude/settings.json` | Two framework hook entries that run the hook: `PreToolUse` on `Bash` (before each shell command) and `PostToolUse` on `Write`, `Edit`, `MultiEdit` and `Bash` (after file writes and shell commands); your own settings and hooks are kept |
+| `.claude/hooks/eversis-research-gate-guard.cjs` | The research gate guard, run before file writes and edits; it refuses a plan write while the research gate is open — see [Research gate guard](#research-gate-guard) |
+| `.claude/hooks/eversis-gate-state.cjs` | The gate-state reader the research gate guard loads; it reads the research file and pairs it with the plan |
+| `.claude/settings.json` | Two framework hook entries that run the spec artifact hook: `PreToolUse` on `Bash` (before each shell command) and `PostToolUse` on `Write`, `Edit`, `MultiEdit` and `Bash` (after file writes and shell commands); one `PreToolUse` entry on `Write`, `Edit` and `MultiEdit` that runs the research gate guard; your own settings and hooks are kept |
 | `.mcp.json` | MCP servers, including `eversis-collections` |
 
 These files are generated. Do not edit them by hand: the next sync overwrites them.
@@ -157,5 +159,29 @@ As the last line says, an older file that lacks a section may get that one fille
 **Windows.** Claude Code on Windows needs **Git Bash** for the hook — the same tool the installer already needs. Without Git Bash, Claude Code runs hook commands in PowerShell, where the hook's project path may not resolve.
 
 To check that the hook is installed and working, run the installer's [`--doctor`](../getting-started/installation.mdx#doctor).
+
+## Research gate guard {#research-gate-guard}
+
+The research gate guard stops Claude from writing a plan before you approve the research. Before each `Write`, `Edit` or `MultiEdit` of a plan file (`*.plan.md` under `docs/specs/`), the hook `eversis-research-gate-guard` reads the research file of the same task. While the research gate there is open, the write is refused. It runs in the main session and inside the subagents.
+
+- **When the gate counts as approved.** In the `## Human gates` section of the research file, the `Approve research` line is struck through with `~~…~~` and, after the struck text, holds your words in a non-empty quote: backticks, or double quotes (`"…"`, `“…”`, `„…”` or `„…“`). A backtick quote may also continue on later lines of the same list item. A line struck through with no quote stays open. The recommended form is ``1. ~~Approve research~~ — 2026-01-02 (`ok`)``.
+- **Which research files count.** For a plan in a task folder (`docs/specs/<task>/…`), every `*.research.md` directly in that task folder. For a plan directly in `docs/specs/`, the research files directly in `docs/specs/` with the same name or the same task key (`proj-123`, but not `proj-1230`). When several files pair with a plan, the worst state wins.
+- **What you see.** The refusal names the research file and the open gate line, and says how to record a real approval: the date and your exact words on the gate line, then the plan. If the block is wrong, you (not the agent) correct the gate in the research file or write the plan yourself.
+- **When the guard cannot check.** If the reader fails, the main session asks you whether the plan may be written now; a subagent is refused.
+
+The installer writes this entry into `.claude/settings.json`, next to the spec artifact hook entries:
+
+```json
+"PreToolUse": [
+  {
+    "matcher": "Write|Edit|MultiEdit",
+    "hooks": [{ "type": "command", "command": "node \"${CLAUDE_PROJECT_DIR}/.claude/hooks/eversis-research-gate-guard.cjs\"" }]
+  }
+]
+```
+
+An existing install gets the entry with `--upgrade --sync`; [`--doctor`](../getting-started/installation.mdx#doctor) checks the entry and runs the guard's self-test.
+
+**Limits.** The guard trusts the `## Human gates` section, which the agent can edit, so an approval the agent writes itself still passes. Shell (`Bash`) and MCP writes of a plan are not blocked. The Implement readiness block is not checked. A missing guard file does not block anything, which is why `--doctor` runs the self-test. A plan directly in `docs/specs/` whose name has no task key is not paired with a research file of an unrelated name.
 
 For setup, see [Installation](../getting-started/installation.mdx) and [MCP Setup](../getting-started/mcp-setup.mdx).

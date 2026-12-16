@@ -737,11 +737,16 @@ describe("hooks generator", () => {
     assert.ok(fs.existsSync(path.join(dir, "eversis-plan-review-guard.cjs")));
   });
 
-  it("writes both launchers; the guard is copied as is with the marker, on every prefix", () => {
+  it("writes all four launchers; the guard is copied as is with the marker, on every prefix", () => {
     const out = tmpDir("hooks-both");
     generateHooks(out, "vendor/agent-collections");
     const names = fs.readdirSync(path.join(out, ".claude", "hooks")).sort();
-    assert.deepEqual(names, ["eversis-plan-review-guard.cjs", "eversis-validate-spec.cjs"]);
+    assert.deepEqual(names, [
+      "eversis-gate-state.cjs",
+      "eversis-plan-review-guard.cjs",
+      "eversis-research-gate-guard.cjs",
+      "eversis-validate-spec.cjs",
+    ]);
     const guard = fs.readFileSync(path.join(out, GUARD_REL), "utf8");
     const source = fs.readFileSync(GUARD_ASSET, "utf8");
     assert.equal(guard, `${source.replace(/\s+$/, "")}\n\n${HOOK_MARKER}\n`);
@@ -749,12 +754,14 @@ describe("hooks generator", () => {
     assert.equal(fs.readFileSync(path.join(out, GUARD_REL), "utf8"), guard);
   });
 
-  it("HOOK_SOURCES marks only the guard with prefix: false", () => {
+  it("HOOK_SOURCES marks every launcher except the spec launcher with prefix: false", () => {
     assert.deepEqual(
       HOOK_SOURCES.map((h) => [h.name, h.prefix === false]),
       [
         ["eversis-validate-spec.cjs", false],
         ["eversis-plan-review-guard.cjs", true],
+        ["eversis-gate-state.cjs", true],
+        ["eversis-research-gate-guard.cjs", true],
       ],
     );
   });

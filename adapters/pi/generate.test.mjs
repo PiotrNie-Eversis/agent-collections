@@ -174,7 +174,14 @@ test("emits one prompt per non-denied SSOT prompt, role skills, APPEND_SYSTEM, e
     `// ${MARKER} — do not edit; re-run the generator\n${exclusionsAsset.replace(/\r\n/g, "\n")}`,
     "file-exclusions extension: marker line, then the asset unchanged",
   );
-  assert.match(freshRun.stdout, /review and file-exclusions extensions/);
+  const researchGate = fs.readFileSync(path.join(fresh, ".pi", "extensions", "eversis-research-gate.ts"), "utf8");
+  const researchGateAsset = fs.readFileSync(path.join(__dirname, "assets", "eversis-research-gate.ts"), "utf8");
+  assert.equal(
+    researchGate,
+    `// ${MARKER} — do not edit; re-run the generator\n${researchGateAsset.replace(/\r\n/g, "\n")}`,
+    "research-gate extension: marker line, then the asset unchanged",
+  );
+  assert.match(freshRun.stdout, /review, file-exclusions and research-gate extensions/);
   assert.match(freshRun.stdout, new RegExp(`${promptIds.length} prompt\\(s\\), 6 role skill\\(s\\)`));
 });
 
@@ -244,6 +251,7 @@ test("review-context note: only in role skills the rule map flags, before the ru
     path.join(fresh, ".pi", "extensions", "eversis-process-rules.ts"),
     path.join(fresh, ".pi", "extensions", "eversis-review.ts"),
     path.join(fresh, ".pi", "extensions", "eversis-file-exclusions.ts"),
+    path.join(fresh, ".pi", "extensions", "eversis-research-gate.ts"),
     ...fs.readdirSync(path.join(fresh, ".pi", "prompts")).map((n) => path.join(fresh, ".pi", "prompts", n)),
   ];
   for (const file of others) {
@@ -539,6 +547,18 @@ test("--check: a missing file-exclusions extension is reported", () => {
   const bad = check(out);
   assert.equal(bad.status, 1);
   assert.ok(bad.stderr.includes(`missing: ${exclusions}`), bad.stderr);
+  generate(out);
+  assert.equal(check(out).status, 0);
+});
+
+test("--check: a missing research-gate extension is reported", () => {
+  const out = mkTmp();
+  generate(out);
+  const researchGate = path.join(out, ".pi", "extensions", "eversis-research-gate.ts");
+  fs.rmSync(researchGate);
+  const bad = check(out);
+  assert.equal(bad.status, 1);
+  assert.ok(bad.stderr.includes(`missing: ${researchGate}`), bad.stderr);
   generate(out);
   assert.equal(check(out).status, 0);
 });

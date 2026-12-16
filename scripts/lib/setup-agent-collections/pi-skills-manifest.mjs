@@ -6,6 +6,12 @@
  * copy is a former framework copy and needs no backup. Every doubt (missing or
  * invalid manifest, unknown version, read error, unknown entry type) means "no
  * match", so the caller keeps its backup.
+ * The same helper serves every skills mirror the installer copies: the Pi
+ * mirror (.pi/skills/, .agent-collections/pi-skills-mirror.json) and, in
+ * vendored installs (submodule / copy), the Claude and Cursor mirrors
+ * (.claude/skills/ and .cursor/skills/, recorded in
+ * .agent-collections/claude-skills-mirror.json and
+ * .agent-collections/cursor-skills-mirror.json).
  *
  * Usage:
  *   node pi-skills-manifest.mjs write <manifestPath> <skillsDir> [<name>...]
@@ -18,6 +24,10 @@
  *     Exit 0 only when the manifest parses, its version is 1, it has a
  *     "sha256:" entry for <name>, and that entry equals the hash of
  *     <entryPath>. Exit 1 in every other case. Never prints to stdout.
+ *     The recorded entry may equal either the line-ending-normalised hash
+ *     (written since the normalisation below) or the raw hash of the same
+ *     entry (written before it, for example on Windows with CRLF files), so a
+ *     manifest written before the change still matches once.
  *
  * Entry hash (SHA-256, every field length-prefixed so no two inputs share a
  * serialization): a format tag, then the root type ("file" or "dir").
@@ -29,6 +39,16 @@
  * entry type (fifo, socket, device), and a root that is a symlink, is a hash
  * failure. File mode and mtime are ignored, so the same content gives the
  * same hash on macOS and Linux.
+ *
+ * Line endings: a regular file with no NUL byte in its first 8000 bytes (the
+ * window Git uses to tell text from binary) is a text file, and every CRLF
+ * pair in it is hashed as LF. A Windows checkout with core.autocrlf=true has
+ * CRLF in the working tree where macOS and Linux have LF, so the same text
+ * content gives the same hash on Windows, macOS and Linux, and the committed
+ * manifests do not change with the OS of the person who ran the installer.
+ * LF-only content hashes exactly as before this rule, so manifests written on
+ * macOS and Linux stay byte-identical. A file with a NUL byte in that window
+ * is hashed raw. A lone CR is kept.
  */
 import crypto from 'node:crypto';
 import fs from 'node:fs';
@@ -39,6 +59,27 @@ const HASH_PREFIX = 'sha256:';
 const FORMAT_TAG = 'agent-collections-pi-skill-entry/1';
 
 class HashFailure extends Error {}
+
+/** Git's text / binary window: a NUL byte in the first 8000 bytes = binary. */
+const TEXT_SNIFF_BYTES = 8000;
+
+/**
+ * Returns buf with every CRLF pair turned into LF when buf looks like text (no
+ * NUL byte in its first TEXT_SNIFF_BYTES bytes); returns buf unchanged
+ * otherwise, and when it holds no CRLF pair.
+ */
+function normaliseLineEndings(buf) {
+  if (buf.subarray(0, TEXT_SNIFF_BYTES).indexOf(0) !== -1) return buf;
+  if (buf.indexOf('\r\n') === -1) return buf;
+  const out = Buffer.allocUnsafe(buf.length);
+  let j = 0;
+  for (let i = 0; i < buf.length; i += 1) {
+    if (buf[i] === 0x0d && buf[i + 1] === 0x0a) continue;
+    out[j] = buf[i];
+    j += 1;
+  }
+  return out.subarray(0, j);
+}
 
 /** Feeds one length-prefixed field into the hash. */
 function field(hash, value) {
@@ -64,14 +105,22 @@ function collectTree(dir, relBase, out) {
   return out;
 }
 
-/** Returns "sha256:<hex>" for the entry at entryPath; throws on any failure. */
-function hashEntry(entryPath) {
+/**
+ * Returns "sha256:<hex>" for the entry at entryPath; throws on any failure.
+ * normalise (default true) applies the CRLF → LF rule to text files; false
+ * gives the raw hash this helper wrote before that rule (match fallback only).
+ */
+function hashEntry(entryPath, normalise = true) {
   const hash = crypto.createHash('sha256');
+  const fileBytes = (p) => {
+    const buf = fs.readFileSync(p);
+    return normalise ? normaliseLineEndings(buf) : buf;
+  };
   field(hash, FORMAT_TAG);
   const root = fs.lstatSync(entryPath);
   if (root.isFile()) {
     field(hash, 'file');
-    field(hash, fs.readFileSync(entryPath));
+    field(hash, fileBytes(entryPath));
   } else if (root.isDirectory()) {
     field(hash, 'dir');
     const items = collectTree(entryPath, '', []).sort((a, b) => byCodePoint(a.rel, b.rel));
@@ -80,7 +129,7 @@ function hashEntry(entryPath) {
       if (item.stat.isFile()) {
         field(hash, 'file');
         field(hash, item.rel);
-        field(hash, fs.readFileSync(item.abs));
+        field(hash, fileBytes(item.abs));
       } else if (item.stat.isDirectory()) {
         field(hash, 'dir');
         field(hash, item.rel);
@@ -144,7 +193,9 @@ function matchManifest(manifestPath, name, entryPath) {
     if (!Object.prototype.hasOwnProperty.call(skills, name)) return 1;
     const recorded = skills[name];
     if (typeof recorded !== 'string' || !recorded.startsWith(HASH_PREFIX)) return 1;
-    return hashEntry(entryPath) === recorded ? 0 : 1;
+    if (hashEntry(entryPath) === recorded) return 0;
+    // Manifests written before the line-ending rule hold the raw hash.
+    return hashEntry(entryPath, false) === recorded ? 0 : 1;
   } catch {
     return 1;
   }

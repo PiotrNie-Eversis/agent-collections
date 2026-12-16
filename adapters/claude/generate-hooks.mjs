@@ -28,9 +28,20 @@
  * written by adapters/claude/generate-agents.mjs) names it in its own
  * frontmatter `hooks` block, so it runs only while that subagent is active.
  *
- * The two settings entries that run the launcher are owned by the installer's
- * settings merge (scripts/lib/setup-agent-collections/claude-settings-merge.mjs),
- * not by this generator. Zero npm dependencies.
+ * It also writes .claude/hooks/eversis-research-gate-guard.cjs, the research
+ * gate guard (see adapters/claude/assets/eversis-research-gate-guard.cjs),
+ * and next to it .claude/hooks/eversis-gate-state.cjs, the gate-state reader
+ * the guard loads from its own folder (see
+ * adapters/claude/assets/eversis-gate-state.cjs). Neither has a framework
+ * prefix placeholder, so both rows set `prefix: false`. The guard refuses a
+ * write or edit of a docs/specs/ plan while the research gate of its task is
+ * open; it runs from a settings-level PreToolUse entry (Write|Edit|MultiEdit),
+ * so it covers the main session and subagents.
+ *
+ * The settings entries that run the spec launcher (two) and the research
+ * gate guard (one) are owned by the installer's settings merge
+ * (scripts/lib/setup-agent-collections/claude-settings-merge.mjs), not by
+ * this generator. Zero npm dependencies.
  *
  * Usage (repo root):
  *   node adapters/claude/generate-hooks.mjs
@@ -64,6 +75,16 @@ export const HOOK_SOURCES = [
   {
     name: "eversis-plan-review-guard.cjs",
     source: path.join(ADAPTER_DIR, "assets", "eversis-plan-review-guard.cjs"),
+    prefix: false,
+  },
+  {
+    name: "eversis-gate-state.cjs",
+    source: path.join(ADAPTER_DIR, "assets", "eversis-gate-state.cjs"),
+    prefix: false,
+  },
+  {
+    name: "eversis-research-gate-guard.cjs",
+    source: path.join(ADAPTER_DIR, "assets", "eversis-research-gate-guard.cjs"),
     prefix: false,
   },
 ];
