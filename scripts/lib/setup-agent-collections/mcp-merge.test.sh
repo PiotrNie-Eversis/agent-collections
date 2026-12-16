@@ -21,6 +21,28 @@ FAIL=0
 _pass() { echo "  ✓ $1"; PASS=$(( PASS + 1 )); }
 _fail() { echo "  ✗ $1"; FAIL=$(( FAIL + 1 )); exit 1; }
 
+# Under Git Bash on Windows, MSYS rewrites a /c/... path in an environment
+# variable or argument into C:/... when it starts a native program such as
+# node.exe, so a path the installer hands to node comes back in that form.
+# _native_path prints the form node.exe sees: cygpath -m of $1 when Node
+# reports win32 and a real cygpath is on PATH, otherwise $1 unchanged (a no-op
+# on Linux and macOS). The real cygpath and the platform are resolved once
+# here, so a fake cygpath a later case puts on PATH never changes the result.
+_NODE_PLATFORM="$(node -p process.platform)"
+_REAL_CYGPATH="$(command -v cygpath 2>/dev/null || true)"
+_native_path() {
+  local converted
+  if [[ "$_NODE_PLATFORM" == "win32" ]] && [[ -n "$_REAL_CYGPATH" ]] \
+    && converted="$("$_REAL_CYGPATH" -m "$1" 2>/dev/null)" && [[ -n "$converted" ]]; then
+    printf '%s\n' "$converted"
+  else
+    printf '%s\n' "$1"
+  fi
+}
+# The framework path as node.exe sees it; the Claude entry's ${VAR:-default}
+# default is written from it.
+_NATIVE_REPO_ROOT="$(_native_path "$REPO_ROOT")"
+
 # Asserts the "eversis-collections" entry in $1 is a Docker Compose stdio
 # invocation: command "docker", args exactly
 # [compose, -f, $2, run, --rm, -T, eversis-collections], and
@@ -154,7 +176,7 @@ if ! grep -qF '${env:' "${TARGET_DIR}/.mcp.json" && ! grep -qF 'workspaceFolder'
 else
   _fail "claude .mcp.json has no \${env:...} or \${workspaceFolder} syntax"
 fi
-_assert_docker_entry "${TARGET_DIR}/.mcp.json" "\${AGENT_COLLECTIONS_HOME:-${REPO_ROOT}}/docker-compose.yml" \
+_assert_docker_entry "${TARGET_DIR}/.mcp.json" "\${AGENT_COLLECTIONS_HOME:-${_NATIVE_REPO_ROOT}}/docker-compose.yml" \
   '${CLAUDE_PROJECT_DIR:-.}' \
   "claude (absolute) eversis-collections entry is docker compose -f \${AGENT_COLLECTIONS_HOME:-<resolved>}/docker-compose.yml with env.CONSUMER_PROJECT_ROOT=\${CLAUDE_PROJECT_DIR:-.}"
 if [[ ! -f "${TARGET_DIR}/scripts/run-eversis-collections-mcp.sh" ]]; then
@@ -167,7 +189,7 @@ if ! grep -qF '"inputs"' "${TARGET_DIR}/.mcp.json"; then
 else
   _fail "claude .mcp.json omits the inputs key"
 fi
-if node -e "JSON.parse(require('fs').readFileSync('${TARGET_DIR}/.mcp.json','utf8'))" 2>/dev/null; then
+if node -e 'JSON.parse(require("fs").readFileSync(process.argv[1], "utf8"))' "${TARGET_DIR}/.mcp.json" 2>/dev/null; then
   _pass "claude .mcp.json is valid JSON"
 else
   _fail "claude .mcp.json is valid JSON"
@@ -314,7 +336,7 @@ fi
 _assert_docker_entry "${TARGET_DIR}/.cursor/mcp.json" '${env:AGENT_COLLECTIONS_HOME}/docker-compose.yml' \
   '${workspaceFolder}' \
   "cursor mcp.json keeps \${env:...} syntax unchanged (no regression)"
-_assert_docker_entry "${TARGET_DIR}/.mcp.json" "\${AGENT_COLLECTIONS_HOME:-${REPO_ROOT}}/docker-compose.yml" \
+_assert_docker_entry "${TARGET_DIR}/.mcp.json" "\${AGENT_COLLECTIONS_HOME:-${_NATIVE_REPO_ROOT}}/docker-compose.yml" \
   '${CLAUDE_PROJECT_DIR:-.}' \
   "claude mcp.json (paired with cursor) still resolves the absolute-mode docker entry correctly"
 
@@ -496,7 +518,7 @@ if node -e '
 else
   _fail "claude preserve: existing entry not re-written by the Claude syntax rewrite"
 fi
-_assert_docker_entry "${TARGET_DIR}/.mcp.json" "\${AGENT_COLLECTIONS_HOME:-${REPO_ROOT}}/docker-compose.yml" \
+_assert_docker_entry "${TARGET_DIR}/.mcp.json" "\${AGENT_COLLECTIONS_HOME:-${_NATIVE_REPO_ROOT}}/docker-compose.yml" \
   '${CLAUDE_PROJECT_DIR:-.}' \
   "claude preserve: eversis-collections regenerated with Claude-native syntax"
 
@@ -793,7 +815,7 @@ merge_mcp_json 2>/dev/null
 _assert_docker_entry "${TARGET_DIR}/.cursor/mcp.json" '${env:AGENT_COLLECTIONS_HOME}/docker-compose.yml' \
   '${workspaceFolder}' \
   "Cursor (absolute) entry unchanged"
-_assert_docker_entry "${TARGET_DIR}/.mcp.json" "\${AGENT_COLLECTIONS_HOME:-${REPO_ROOT}}/docker-compose.yml" \
+_assert_docker_entry "${TARGET_DIR}/.mcp.json" "\${AGENT_COLLECTIONS_HOME:-${_NATIVE_REPO_ROOT}}/docker-compose.yml" \
   '${CLAUDE_PROJECT_DIR:-.}' \
   "absolute (non-vendored) Claude entry unchanged"
 _assert_absent "${TARGET_DIR}/scripts/mcp-bash.cmd" \
@@ -887,8 +909,11 @@ if docker compose version >/dev/null 2>&1; then
       const vols = (c.services["eversis-collections"] || {}).volumes || [];
       const ws = vols.find((v) => v.target === "/workspace");
       if (!ws) process.exit(4);
-      if (ws.source !== physical && ws.source !== logical) process.exit(5);
-    ' "$_compose_json" "$(cd "$_run_root" && pwd -P)" "$_run_root" || _compose_rc=$?
+      // On Windows Compose reports the source as C:\...; the expected paths
+      // arrive as C:/... (see _native_path), so backslashes become slashes.
+      const source = process.platform === "win32" ? ws.source.replace(/\\/g, "/") : ws.source;
+      if (source !== physical && source !== logical) process.exit(5);
+    ' "$_compose_json" "$(_native_path "$(cd "$_run_root" && pwd -P)")" "$(_native_path "$_run_root")" || _compose_rc=$?
   if [[ "$_compose_rc" -eq 0 ]]; then
     _pass "compose: with CONSUMER_PROJECT_ROOT=../.. the /workspace source is the project root and the project name is agent-collections"
   else
@@ -1064,26 +1089,29 @@ unset _fake_bin _expected_log
 # whose name contains "$" is written with each "$" doubled, because Pi
 # expands "$" in env values and reads "$$" as a literal "$".
 _weird_parent="$(mktemp -d)"
-_weird_home="${_weird_parent}/fw }\"\$HOME\`x\`'q {a}"
-mkdir -p "${_weird_home}/templates"
-cp "${REPO_ROOT}/templates/mcp.json" "${_weird_home}/templates/mcp.json"
-_saved_home="$COLLECTIONS_HOME"
-COLLECTIONS_HOME="$_weird_home"
 rm -rf "${TARGET_DIR}/.pi" "${TARGET_DIR}/scripts"
 SELECTED_AGENTS="pi"
 VENDOR_MODE=""
 MCP_SELECTED_IDS="eversis-collections"
 PI_STAGE_FAILED="false"
-merge_mcp_json
-COLLECTIONS_HOME="$_saved_home"
-if [[ "$PI_STAGE_FAILED" == "false" ]] && [[ -f "${TARGET_DIR}/.pi/mcp.json" ]]; then
-  _pass "pi local: special-character framework path passes the Pi host-variable check"
+# A Windows file name cannot contain ", so the special-character framework
+# folder cannot be created there; both checks on it are skipped on Windows.
+# The "$" project root below needs no such character and runs everywhere.
+if [[ "$_NODE_PLATFORM" == "win32" ]]; then
+  echo "  skipped: pi local special-character framework path (a Windows file name cannot contain a double quote)"
 else
-  _fail "pi local: special-character framework path passes the Pi host-variable check"
-fi
-if [[ "$(node -p process.platform)" == "win32" ]]; then
-  echo "  skipped: pi local special-character spawn (Node on Windows cannot spawn the extensionless bash stub)"
-else
+  _weird_home="${_weird_parent}/fw }\"\$HOME\`x\`'q {a}"
+  mkdir -p "${_weird_home}/templates"
+  cp "${REPO_ROOT}/templates/mcp.json" "${_weird_home}/templates/mcp.json"
+  _saved_home="$COLLECTIONS_HOME"
+  COLLECTIONS_HOME="$_weird_home"
+  merge_mcp_json
+  COLLECTIONS_HOME="$_saved_home"
+  if [[ "$PI_STAGE_FAILED" == "false" ]] && [[ -f "${TARGET_DIR}/.pi/mcp.json" ]]; then
+    _pass "pi local: special-character framework path passes the Pi host-variable check"
+  else
+    _fail "pi local: special-character framework path passes the Pi host-variable check"
+  fi
   _fake_bin="$(mktemp -d)"
   _make_pi_fake_docker "$_fake_bin"
   if _spawn_pi_entry "${TARGET_DIR}/.pi/mcp.json" "$TARGET_DIR" "$_fake_bin" "${_fake_bin}/docker.log" \
@@ -1154,7 +1182,7 @@ fi
 _assert_docker_entry "${TARGET_DIR}/.cursor/mcp.json" '${env:AGENT_COLLECTIONS_HOME}/docker-compose.yml' \
   '${workspaceFolder}' \
   "cygpath on PATH: Cursor local entry unchanged"
-_assert_docker_entry "${TARGET_DIR}/.mcp.json" "\${AGENT_COLLECTIONS_HOME:-${REPO_ROOT}}/docker-compose.yml" \
+_assert_docker_entry "${TARGET_DIR}/.mcp.json" "\${AGENT_COLLECTIONS_HOME:-${_NATIVE_REPO_ROOT}}/docker-compose.yml" \
   '${CLAUDE_PROJECT_DIR:-.}' \
   "cygpath on PATH: Claude local entry unchanged"
 rm -rf "${TARGET_DIR}/.cursor" "${TARGET_DIR}/.mcp.json" "${TARGET_DIR}/.pi"
@@ -1221,7 +1249,7 @@ merge_mcp_json
 _assert_docker_entry "${TARGET_DIR}/.cursor/mcp.json" '${env:AGENT_COLLECTIONS_HOME}/docker-compose.yml' \
   '${workspaceFolder}' \
   "cursor,claude,pi: Cursor entry unchanged"
-_assert_docker_entry "${TARGET_DIR}/.mcp.json" "\${AGENT_COLLECTIONS_HOME:-${REPO_ROOT}}/docker-compose.yml" \
+_assert_docker_entry "${TARGET_DIR}/.mcp.json" "\${AGENT_COLLECTIONS_HOME:-${_NATIVE_REPO_ROOT}}/docker-compose.yml" \
   '${CLAUDE_PROJECT_DIR:-.}' \
   "cursor,claude,pi: Claude entry unchanged"
 _assert_pi_mcp_shape "${TARGET_DIR}/.pi/mcp.json" local "cursor,claude,pi: Pi entry written"
