@@ -2105,9 +2105,9 @@ _recover_path="$(sed -n 's/^  bash \([^ ]*\) --upgrade --sync --non-interactive$
 # copying it, which deletes .ai, adapters, scripts and templates, and the
 # single-file copies fail with "are the same file" (GNU cp) or "are identical
 # (not copied)" (BSD cp). The run exits 0 and the vendored framework is still
-# complete. PATH is a directory of links to every executable on the current
-# PATH except rsync, so the case behaves the same whether or not the host has
-# rsync.
+# complete. The upgrade runs with no rsync on PATH, so the case behaves the
+# same whether or not the host has rsync: when the host has rsync, PATH is a
+# directory of links to every executable on the current PATH except rsync.
 # The link farm is built only when rsync is on the current PATH. When rsync is
 # already absent (for example Git Bash on Windows, where ln -s makes copies and
 # System32 sits on PATH, so a farm would be slow and large), the case runs
