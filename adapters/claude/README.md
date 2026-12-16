@@ -17,7 +17,7 @@ Claude only (rules → `CLAUDE.md`, then commands → `.claude/commands/`):
 node adapters/claude/generate.mjs
 node adapters/claude/generate-commands.mjs
 node adapters/claude/generate-agents.mjs   # role subagents → .claude/agents/
-node adapters/claude/generate-hooks.mjs    # hook launchers (spec artifact guard, Plan Reviewer write guard) → .claude/hooks/
+node adapters/claude/generate-hooks.mjs    # hook launchers (spec artifact guard, Plan Reviewer write guard, research gate guard and its gate-state reader) → .claude/hooks/
 ```
 
 Optional output root (writes under the given directory) and, for vendored
@@ -84,11 +84,11 @@ Read paths are rewritten through `--framework-prefix`, the GENERATED marker sits
 
 ## Generated hooks
 
-`adapters/claude/generate-hooks.mjs` writes two hook launchers to `.claude/hooks/`: `eversis-validate-spec.cjs` (spec artifact guard, below) and `eversis-plan-review-guard.cjs` (Plan Reviewer write guard, see "Plan Reviewer write guard" at the end of this section).
+`adapters/claude/generate-hooks.mjs` writes four files to `.claude/hooks/`: `eversis-validate-spec.cjs` (spec artifact guard, below), `eversis-plan-review-guard.cjs` (Plan Reviewer write guard, see "Plan Reviewer write guard" below), `eversis-research-gate-guard.cjs` (research gate guard, see "Research gate guard" at the end of this section) and `eversis-gate-state.cjs` (the gate-state reader that the research gate guard loads from its own folder).
 
 `.claude/hooks/eversis-validate-spec.cjs` is a Claude Code hook launcher (a command Claude Code runs before or after a tool call). Claude Code runs it for two events: `PreToolUse` on `Bash`, before each shell command, and `PostToolUse` on `Write`, `Edit`, `MultiEdit` and `Bash`, after file writes and shell commands. It is copied from [`assets/eversis-validate-spec.cjs`](./assets/eversis-validate-spec.cjs) with the framework prefix filled in and the GENERATED marker appended; marker-bearing `.claude/hooks/eversis-*.cjs` files it no longer writes are removed.
 
-The settings entries are owned by the installer's settings merge (`scripts/lib/setup-agent-collections/claude-settings-merge.mjs`), not by the generator. It keeps exactly one framework entry under each of `hooks.PostToolUse` and `hooks.PreToolUse` in `.claude/settings.json`, both with the same command:
+The settings entries are owned by the installer's settings merge (`scripts/lib/setup-agent-collections/claude-settings-merge.mjs`), not by the generator. For the spec artifact guard it keeps exactly one framework entry under each of `hooks.PostToolUse` and `hooks.PreToolUse` in `.claude/settings.json`, both with the same command (the research gate guard has a third entry of its own, see "Research gate guard" below):
 
 ```json
 "hooks": {
@@ -142,6 +142,66 @@ The launcher is old-syntax CommonJS so that an unsupported Node can still parse 
 It reads the `PreToolUse` JSON on stdin and allows a `Write`, `Edit`, `MultiEdit` or `NotebookEdit` only when the file name ends with `.plan-review.md` and the file lies under `docs/specs/` or `specifications/` inside the project. A raw `..` segment is refused; the project root and the nearest existing folder are taken by their real paths (a symlinked folder that points out of the project or out of the spec folders is refused), and the remaining new segments are checked as plain names. A `Write` over an existing report is refused, because a later review is appended with `Edit`. A refusal, unparsable input or a missing path exits 2 with one line on stderr, which Claude Code shows to the model.
 
 `node .claude/hooks/eversis-plan-review-guard.cjs --self-test` builds a throwaway project under the OS temp folder, checks fixed allow and refuse cases, removes it and prints `eversis-plan-review-guard self-test: ok` (exit 0). `--doctor` runs it next to the spec launcher self-test, because a missing guard or an exit code other than 2 does not block in Claude Code. Bash writes are not enforced, and the write limit is not yet verified by hand (see "Plan Reviewer write limit").
+
+### Research gate guard
+
+`.claude/hooks/eversis-research-gate-guard.cjs` refuses a write or edit of a plan while the research gate of its task is open. It is copied as is from [`assets/eversis-research-gate-guard.cjs`](./assets/eversis-research-gate-guard.cjs) (`prefix: false`) with the GENERATED marker appended. Next to it the generator writes `.claude/hooks/eversis-gate-state.cjs`, copied from [`assets/eversis-gate-state.cjs`](./assets/eversis-gate-state.cjs). That file is the gate-state reader: it reads the research file and pairs it with the plan. The guard only decides whether a path is a guarded plan; it never parses Markdown and never pairs files itself. The reader's header comment is the contract.
+
+The installer's settings merge writes one framework entry for it in `.claude/settings.json`. In a new `PreToolUse` array it comes after the spec artifact guard's `Bash` entry; an existing install gets it appended at the end of `PreToolUse` on its next `--upgrade --sync`:
+
+```json
+"PreToolUse": [
+  {
+    "matcher": "Write|Edit|MultiEdit",
+    "hooks": [
+      { "type": "command", "command": "node \"${CLAUDE_PROJECT_DIR}/.claude/hooks/eversis-research-gate-guard.cjs\"" }
+    ]
+  }
+]
+```
+
+The entry is written only when the launcher exists in the target, and removed otherwise (also when Claude is deselected). It is a settings entry, so it runs in the main session and inside subagents.
+
+**Guarded plans.** A `Write`, `Edit` or `MultiEdit` whose `file_path` has no raw `..` segment and whose real path is inside the project, under `docs/specs/`, with a name ending in `.plan.md`. The plan may sit directly in `docs/specs/` or in a task folder at any depth. The project root comes from `CLAUDE_PROJECT_DIR`, else the hook input `cwd`, else the process folder, taken by its real path. Paths are matched case-sensitively. A `*.research.md`, a `*.plan-review.md` and every other file are allowed.
+
+**Approved gate.** The reader looks only at the `## Human gates` section of each paired research file (up to the next `## ` heading, outside code fences). The research gate is the list item whose text, without `~~`, starts with `Approve research` (any case). The gate is approved when the `Approve research…` text is struck through with `~~…~~` and, after the struck text, one of these holds:
+
+- a non-empty backtick quote on the gate line;
+- a non-empty double quote on the gate line: `"…"`, `“…”`, `„…”` or `„…“`;
+- a backtick quote that opens on the gate line and closes on a later line of the same list item. The next list item, the next `## ` heading, a code fence or the end of the section cuts it, and the gate stays open.
+
+The recommended form is ``1. ~~Approve research~~ — 2026-01-02 (`ok`)``. A date is not required. Everything else is open: struck through with no quote, not struck through (even with a quote), an empty quote, a double quote that does not close on the gate line, or a cut backtick quote. Single quotes and `«…»` are not quotes. A research file with no `## Human gates` section or no research gate item (for example an older `- [x] Research approved` line) has no gate.
+
+**Pairing.** The reader pairs the plan with research files by the plan's place under `docs/specs/`:
+
+| Plan | Paired research files |
+|------|-----------------------|
+| In a task folder: `docs/specs/<task>/…/<name>.plan.md` | Every `*.research.md` directly in `docs/specs/<task>/` (no sub-folders) |
+| Directly in `docs/specs/`: `docs/specs/<stem>.plan.md` | Every `<r>.research.md` directly in `docs/specs/` with the same stem (`<r>` equals `<stem>`), or with the same task key (`<r>` equals `<key>` or starts with `<key>-` or `<key>.`) |
+
+The task key of a stem is the lowercase leading match of `^[a-z][a-z0-9_]*-[0-9]+`, when it is followed by the end of the stem, `-` or `.`. So `proj-1230.research.md` is not paired with `proj-123.plan.md`. Names are compared without case; the `.plan.md` and `.research.md` suffixes are case-sensitive. The two layouts never mix: a plan in a task folder never reads research files directly in `docs/specs/`, and a plan directly in `docs/specs/` never reads a task folder. When several research files pair with one plan, the worst state wins (`invalid`, then `open`, then `approved`, then no gate). No paired file means no gate.
+
+**Decision.**
+
+| Case | Result |
+|------|--------|
+| Not a guarded plan, or input that cannot be parsed or resolved | Allowed (exit 0, no output) |
+| Guarded plan; no gate, or gate approved | Allowed (exit 0, no output) |
+| Guarded plan; gate open, or a paired research file cannot be read | Refused: exit 2 and one line on stderr |
+| The reader is missing, fails to load, throws or gives an unknown state, in the main session (no `agent_id` in the hook input) | `PreToolUse` `permissionDecision: "ask"` on stdout, exit 0: the person decides. A `-p` run also gets `ask`, because the hook input does not tell it from an interactive session |
+| The same, in a subagent | Refused: exit 2 and the reason |
+
+The refusal line starts with `eversis-research-gate-guard: refused:`, then names the research file and the open gate line or the reason. It says that the plan waits until the person approves the research and the approval is recorded, and how to record a real approval from a later message (the recommended form above). It ends with the person-only way out: the person, not the agent, can correct the gate or write the plan; the agent must not edit the gate to get past the guard. It never echoes the hook input.
+
+**Self-test.** `node .claude/hooks/eversis-research-gate-guard.cjs --self-test` loads the reader next to the launcher (a missing or broken reader fails it), builds throwaway projects under the OS temp folder, checks fixed cases (task folders and plans directly in `docs/specs/`), removes them and prints `eversis-research-gate-guard self-test: ok` (exit 0). It reads and writes nothing in the project. `--doctor` runs it, and also checks that a `PreToolUse` entry whose matcher covers `Write` and `Edit` runs the guard.
+
+**Known limits.**
+
+- The guard trusts `## Human gates`. That section is plain text which the agent can edit, so an approval the agent writes itself still passes. The reader cannot tell a self-recorded approval from a real one and does not judge the quote.
+- Shell (`Bash`) and MCP writes of a plan are not blocked.
+- The Implement readiness block is not checked.
+- A missing launcher, or an exit code other than 2, does not block the write: Claude Code fails open. This is why `--doctor` runs the self-test.
+- A plan directly in `docs/specs/` whose name has no task key is not paired with a research file of an unrelated name (for example `notatki.plan.md` and `proj-123.research.md`), so that research file does not guard it.
 
 ## The validator
 

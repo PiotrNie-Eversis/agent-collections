@@ -710,7 +710,7 @@ _prune_deselected_pi() {
   fi
 
   local extension_name extension
-  for extension_name in eversis-context-budget.ts eversis-process-rules.ts eversis-review.ts eversis-file-exclusions.ts; do
+  for extension_name in eversis-context-budget.ts eversis-process-rules.ts eversis-review.ts eversis-file-exclusions.ts eversis-research-gate.ts; do
     extension="${pi_dir}/extensions/${extension_name}"
     if [[ -f "$extension" ]] && grep -qF "$PI_GENERATED_MARKER" "$extension" 2>/dev/null; then
       rm -f "$extension" || return 1

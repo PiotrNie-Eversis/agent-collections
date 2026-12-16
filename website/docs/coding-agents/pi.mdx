@@ -68,6 +68,7 @@ Each stage shows what the process does and which Pi tools do the work. Quick Flo
 | Plan | Process | Agent Collections | Writes `*.plan.md` with phases and acceptance checks. |
 | Plan | Skill | `eversis-creating-implementation-plans` | — |
 | Plan | Extension | `eversis-process-rules` | Saves `.pi/eversis-state/active-plan.json`, so a new session starts with the rules on. |
+| Plan | Extension | `eversis-research-gate` | Blocks `edit` and `write` of the plan while the research gate is open. See [Research gate](#research-gate). |
 | Plan review | Process | Agent Collections | Checks the plan once per plan scope before you see it. The main session gives each BLOCKER a disposition (fixed, accepted with evidence, or escalated to you); a fix or a change you ask for at the gate starts no new review. You approve the plan with the review summary before Implement starts, and the approval is bound to the plan's `Plan Revision`. See [Plan review in a separate session](#plan-review). |
 | Plan review | Extension | `eversis-review` | Runs `/eversis-review-plan` in a separate, clean Pi session via the `eversis_independent_review` tool with `mode: "plan"`. The main session saves the returned report as `*.plan-review.md`. |
 | Plan review | Command | `/new, then /eversis-review-plan <ticket> <spec folder>` | Fallback when the separate session cannot start. |
@@ -93,6 +94,15 @@ Pi has no sub-agents, so the main session plays the Engineering Manager and the 
 - **Approval bound to the revision.** Your approval is recorded in the plan as `revision <N>, <YYYY-MM-DD>` with your exact words, and is valid only while the plan's `Plan Revision` is still N.
 - **Fallback.** When the separate session cannot start, the result says `Independent plan review did not run: <reason>.` and gives fresh-session steps with `/eversis-review-plan <key> <spec folder>`. A plan review the main session then does itself, as the Engineering Manager fallback, starts with `Review context: same session as planning (not independent)`.
 - **Token cost.** One more clean Pi session per plan scope, with its own notice and usage line.
+
+## Research gate {#research-gate}
+
+The extension `.pi/extensions/eversis-research-gate.ts` stops Pi from writing a plan before you approve the research. When Pi's `edit` or `write` tool targets a plan file (`*.plan.md` under `docs/specs/`), the extension reads the research file of the same task and blocks the call while the research gate there is open. It uses the same rules as the Claude Code guard.
+
+- **When the gate counts as approved.** In the `## Human gates` section of the research file, the `Approve research` line is struck through with `~~…~~` and, after the struck text, holds your words in a non-empty quote: backticks, or double quotes (`"…"`, `“…”`, `„…”` or `„…“`). A backtick quote may also continue on later lines of the same list item. A line struck through with no quote stays open. The recommended form is ``1. ~~Approve research~~ — 2026-01-02 (`ok`)``.
+- **Which research files count.** For a plan in a task folder (`docs/specs/<task>/…`), every `*.research.md` directly in that task folder. For a plan directly in `docs/specs/`, the research files directly in `docs/specs/` with the same name or the same task key (`proj-123`, but not `proj-1230`). When several files pair with a plan, the worst state wins.
+- **What you see.** The block reason names the research file and the open gate line, and says how to record a real approval. If the block is wrong, you (not the agent) correct the gate in the research file or write the plan yourself. If the check itself fails, the call is blocked too: Pi has no "ask" answer.
+- **Limits.** The extension trusts the `## Human gates` section, which the agent can edit, so an approval the agent writes itself still passes. `bash` and MCP writes of a plan are not blocked. A plan directly in `docs/specs/` whose name has no task key is not paired with a research file of an unrelated name. The extension runs only in a trusted project.
 
 ## When the process rules turn on
 
@@ -282,6 +292,7 @@ A canary check proves that the exclusions work in your project. Run it after ins
 | The shell check blocks too much | Set `EVERSIS_FILE_EXCLUSIONS=warn` before starting Pi. Then only the shell check shows a notice instead of blocking; the file-tool blocks, the search filter, the pdf-reader check and the `.piignore` guard stay on. |
 | A search shows few results | Hidden `grep` hits still count toward Pi's match limit. Narrow the search to a folder or a pattern. |
 | Windows: a path still opens an excluded file | Paths with `\`, `\\?\`, Git Bash forms (`/c/…`), NTFS streams (`.env::$DATA`), trailing dots or spaces and 8.3 short names are handled. A hard link to an ordinary excluded file is not detected. An administrative-share path such as `\\localhost\C$\…` is not matched: on Windows it lands outside the project root. For a strong guarantee, run Pi in an isolated workspace, such as a container or VM without the secrets. |
+| A plan edit is blocked by the research gate | Expected while the research gate is open: see [Research gate](#research-gate). Approve the research, and record it on the gate line in the research file (struck through, with the date and your words in a quote). If the block is wrong, correct the gate or write the plan yourself. |
 | Windows or WSL: a file is blocked that should not be | Matching ignores case on Windows and macOS, also in a WSL folder that is case-sensitive. This blocks more, never less. Rename the file or re-allow its class. |
 
 ### Limiting shell access

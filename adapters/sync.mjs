@@ -4,8 +4,10 @@
  * Orchestrates Cursor + Claude generators from core. Zero npm dependencies.
  * Claude also gets role subagents (.claude/agents/, generate-agents.mjs) and
  * the hook launchers (.claude/hooks/, generate-hooks.mjs): the spec artifact
- * guard eversis-validate-spec.cjs and the Plan Reviewer write guard
- * eversis-plan-review-guard.cjs; both directories are covered by --check.
+ * guard eversis-validate-spec.cjs, the Plan Reviewer write guard
+ * eversis-plan-review-guard.cjs, the research gate guard
+ * eversis-research-gate-guard.cjs and the gate-state reader it loads,
+ * eversis-gate-state.cjs; both directories are covered by --check.
  * Pi is opt-in via --agents …,pi: the Pi generator runs last on write,
  * and --check delegates to `adapters/pi/generate.mjs --check` (defaults stay
  * cursor,claude, so no .pi/ is created in this repo unless pi is requested).

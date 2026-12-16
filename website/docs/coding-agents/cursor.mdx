@@ -69,6 +69,10 @@ Each stage shows what the process does and which Cursor tools do the work. Quick
 - **Engineering Manager fallback.** When the Architect cannot start the Plan Reviewer as a nested subagent, it returns `plan review not started: <reason>`, and the Engineering Manager starts the reviewer itself. In a Cursor-only install there is no Plan Reviewer agent file: the Engineering Manager runs the plan review prompt, possibly in the same session. The gate says where the review ran.
 - **Write limit.** Cursor ignores Claude Code's `tools` list. The Plan Reviewer's limit to `*.plan-review.md` is an instruction in its agent body only; whether Cursor runs the agent file's `hooks` block (the Claude Code guard) is unverified, so treat the limit as not enforced in Cursor.
 
+## Research gate guard {#research-gate-guard}
+
+The research gate guard is not enforced in Cursor: nothing stops a plan write while the research gate is open. The Cursor hook behaviour it needs (where the file path and project root are, whether every edit arrives as a `Write`, whether exit code 2 blocks the write and the message reaches the agent) has not been checked on a real Cursor build, so the installer writes no Cursor hook for it. The Engineering Manager's gate rules still apply: you approve the research before the plan starts, as an instruction to the agent. Claude Code and Pi enforce the guard; see [Research gate guard in Claude Code](./claude-code.mdx#research-gate-guard) and [Research gate in Pi](./pi.mdx#research-gate).
+
 ## How the rules load
 
 | Rule | Loads |

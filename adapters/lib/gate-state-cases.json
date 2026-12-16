@@ -1,0 +1,572 @@
+{
+  "textCases": [
+    {
+      "name": "open: research gate not struck through",
+      "text": "# PROJ-123 example - Research\n\n## Summary\n\nSome text.\n\n## Human gates\n\n1. Approve research\n2. Approve plan (once written)\n3. Implement → Review → Fine\n\n## Changelog\n\n| Date | Change |\n| --- | --- |\n",
+      "expected": {
+        "state": "open",
+        "gateText": "Approve research"
+      }
+    },
+    {
+      "name": "approved: struck through with date and backtick quote",
+      "text": "# PROJ-123 example - Research\n\n## Summary\n\nSome text.\n\n## Human gates\n\n1. ~~Approve research~~ — 2026-01-02 (`ok`)\n2. Approve plan (once written)\n3. Implement → Review → Fine\n\n## Changelog\n\n| Date | Change |\n| --- | --- |\n",
+      "expected": {
+        "state": "approved",
+        "gateText": "~~Approve research~~ — 2026-01-02 (`ok`)"
+      }
+    },
+    {
+      "name": "approved: done with backtick quote, no date",
+      "text": "# PROJ-123 example - Research\n\n## Summary\n\nSome text.\n\n## Human gates\n\n1. ~~Approve research~~ — done (`go ahead`)\n2. Approve plan (once written)\n3. Implement → Review → Fine\n\n## Changelog\n\n| Date | Change |\n| --- | --- |\n",
+      "expected": {
+        "state": "approved",
+        "gateText": "~~Approve research~~ — done (`go ahead`)"
+      }
+    },
+    {
+      "name": "approved: DELTA item after an approved first item",
+      "text": "# PROJ-123 example - Research\n\n## Summary\n\nSome text.\n\n## Human gates\n\n1. ~~Approve research~~ — 2026-01-02 (`ok`)\n2. ~~Approve research DELTA~~ — done (`delta ok`)\n3. Approve plan (once written)\n\n## Changelog\n\n| Date | Change |\n| --- | --- |\n",
+      "expected": {
+        "state": "approved",
+        "gateText": "~~Approve research~~ — 2026-01-02 (`ok`)"
+      }
+    },
+    {
+      "name": "open: approved first item plus an open DELTA item",
+      "text": "# PROJ-123 example - Research\n\n## Summary\n\nSome text.\n\n## Human gates\n\n1. ~~Approve research~~ — 2026-01-02 (`ok`)\n2. Approve research DELTA\n3. Approve plan (once written)\n\n## Changelog\n\n| Date | Change |\n| --- | --- |\n",
+      "expected": {
+        "state": "open",
+        "gateText": "Approve research DELTA"
+      }
+    },
+    {
+      "name": "approved: bulleted item",
+      "text": "# PROJ-123 example - Research\n\n## Summary\n\nSome text.\n\n## Human gates\n\n- ~~Approve research~~ — 2026-01-02 (`ok`)\n2. Approve plan (once written)\n3. Implement → Review → Fine\n\n## Changelog\n\n| Date | Change |\n| --- | --- |\n",
+      "expected": {
+        "state": "approved",
+        "gateText": "~~Approve research~~ — 2026-01-02 (`ok`)"
+      }
+    },
+    {
+      "name": "open: bulleted item",
+      "text": "# PROJ-123 example - Research\n\n## Summary\n\nSome text.\n\n## Human gates\n\n- Approve research\n2. Approve plan (once written)\n3. Implement → Review → Fine\n\n## Changelog\n\n| Date | Change |\n| --- | --- |\n",
+      "expected": {
+        "state": "open",
+        "gateText": "Approve research"
+      }
+    },
+    {
+      "name": "approved: case-insensitive approve research",
+      "text": "# PROJ-123 example - Research\n\n## Summary\n\nSome text.\n\n## Human gates\n\n1. ~~approve RESEARCH~~ — 2026-01-02 (`ok`)\n2. Approve plan (once written)\n3. Implement → Review → Fine\n\n## Changelog\n\n| Date | Change |\n| --- | --- |\n",
+      "expected": {
+        "state": "approved",
+        "gateText": "~~approve RESEARCH~~ — 2026-01-02 (`ok`)"
+      }
+    },
+    {
+      "name": "open: case-insensitive approve research",
+      "text": "# PROJ-123 example - Research\n\n## Summary\n\nSome text.\n\n## Human gates\n\n1. APPROVE research\n2. Approve plan (once written)\n3. Implement → Review → Fine\n\n## Changelog\n\n| Date | Change |\n| --- | --- |\n",
+      "expected": {
+        "state": "open",
+        "gateText": "APPROVE research"
+      }
+    },
+    {
+      "name": "no-gate: no Human gates section",
+      "text": "# PROJ-123 example - Research\n\n## Summary\n\nSome text.\n\n## Changelog\n\n| Date | Change |\n",
+      "expected": {
+        "state": "no-gate",
+        "gateText": ""
+      }
+    },
+    {
+      "name": "no-gate: only a Research approved checkbox",
+      "text": "# PROJ-123 example - Research\n\n## Summary\n\nSome text.\n\n## Human gates\n\n- [x] Research approved (human, 2026-01-02)\n\n## Changelog\n\n| Date | Change |\n| --- | --- |\n",
+      "expected": {
+        "state": "no-gate",
+        "gateText": ""
+      }
+    },
+    {
+      "name": "ignored: gate line inside a code fence in the section",
+      "text": "# PROJ-123 example - Research\n\n## Summary\n\nSome text.\n\n## Human gates\n\nExample:\n\n```\n1. Approve research\n```\n\n1. ~~Approve research~~ — 2026-01-02 (`ok`)\n\n## Changelog\n\n| Date | Change |\n| --- | --- |\n",
+      "expected": {
+        "state": "approved",
+        "gateText": "~~Approve research~~ — 2026-01-02 (`ok`)"
+      }
+    },
+    {
+      "name": "ignored: only gate line is inside a code fence",
+      "text": "# PROJ-123 example - Research\n\n## Summary\n\nSome text.\n\n## Human gates\n\n```\n1. Approve research\n```\n\n1. Approve plan (once written)\n\n## Changelog\n\n| Date | Change |\n| --- | --- |\n",
+      "expected": {
+        "state": "no-gate",
+        "gateText": ""
+      }
+    },
+    {
+      "name": "ignored: Approve research under a different heading",
+      "text": "# PROJ-123 example - Research\n\n## Summary\n\nSome text.\n\n## Open Questions\n\n1. Approve research\n\n## Human gates\n\n1. Approve plan (once written)\n\n## Notes\n\n- Approve research\n",
+      "expected": {
+        "state": "no-gate",
+        "gateText": ""
+      }
+    },
+    {
+      "name": "open: empty backtick quote with a space",
+      "text": "# PROJ-123 example - Research\n\n## Summary\n\nSome text.\n\n## Human gates\n\n1. ~~Approve research~~ — 2026-01-02 (` `)\n2. Approve plan (once written)\n3. Implement → Review → Fine\n\n## Changelog\n\n| Date | Change |\n| --- | --- |\n",
+      "expected": {
+        "state": "open",
+        "gateText": "~~Approve research~~ — 2026-01-02 (` `)"
+      }
+    },
+    {
+      "name": "open: empty backtick quote",
+      "text": "# PROJ-123 example - Research\n\n## Summary\n\nSome text.\n\n## Human gates\n\n1. ~~Approve research~~ — 2026-01-02 (``)\n2. Approve plan (once written)\n3. Implement → Review → Fine\n\n## Changelog\n\n| Date | Change |\n| --- | --- |\n",
+      "expected": {
+        "state": "open",
+        "gateText": "~~Approve research~~ — 2026-01-02 (``)"
+      }
+    },
+    {
+      "name": "approved: struck text with brackets",
+      "text": "# PROJ-123 example - Research\n\n## Summary\n\nSome text.\n\n## Human gates\n\n1. ~~Approve research (including Q1-Q3)~~ — 2026-01-02 (`ok`)\n2. Approve plan (once written)\n3. Implement → Review → Fine\n\n## Changelog\n\n| Date | Change |\n| --- | --- |\n",
+      "expected": {
+        "state": "approved",
+        "gateText": "~~Approve research (including Q1-Q3)~~ — 2026-01-02 (`ok`)"
+      }
+    },
+    {
+      "name": "open: CRLF line endings",
+      "text": "# PROJ-123 example - Research\r\n\r\n## Summary\r\n\r\nSome text.\r\n\r\n## Human gates\r\n\r\n1. Approve research\r\n2. Approve plan (once written)\r\n3. Implement → Review → Fine\r\n\r\n## Changelog\r\n\r\n| Date | Change |\r\n| --- | --- |\r\n",
+      "expected": {
+        "state": "open",
+        "gateText": "Approve research"
+      }
+    },
+    {
+      "name": "approved: CRLF line endings",
+      "text": "# PROJ-123 example - Research\r\n\r\n## Summary\r\n\r\nSome text.\r\n\r\n## Human gates\r\n\r\n1. ~~Approve research~~ — 2026-01-02 (`ok`)\r\n2. Approve plan (once written)\r\n3. Implement → Review → Fine\r\n\r\n## Changelog\r\n\r\n| Date | Change |\r\n| --- | --- |\r\n",
+      "expected": {
+        "state": "approved",
+        "gateText": "~~Approve research~~ — 2026-01-02 (`ok`)"
+      }
+    },
+    {
+      "name": "approved: CRLF multi-line backtick quote",
+      "text": "# PROJ-123 example - Research\r\n\r\n## Summary\r\n\r\nSome text.\r\n\r\n## Human gates\r\n\r\n1. ~~Approve research~~ — done (`Review notes\r\nQ1. stop the dirty working tree;\r\nQ2. A;\r\n\r\nUpdate the research and make the plan;`)\r\n2. Approve plan (once written)\r\n\r\n## Changelog\r\n\r\n| Date | Change |\r\n| --- | --- |\r\n",
+      "expected": {
+        "state": "approved",
+        "gateText": "~~Approve research~~ — done (`Review notes"
+      }
+    },
+    {
+      "name": "quote form: double-quoted",
+      "text": "# PROJ-123 example - Research\n\n## Summary\n\nSome text.\n\n## Human gates\n\n1. ~~Approve research~~ — approved 2026-01-02: \"Zatwierdzam research, przyjmij domyślne odpowiedzi\"\n2. Approve plan (once written)\n3. Implement → Review → Fine\n\n## Changelog\n\n| Date | Change |\n| --- | --- |\n",
+      "expected": {
+        "state": "approved",
+        "gateText": "~~Approve research~~ — approved 2026-01-02: \"Zatwierdzam research, przyjmij domyślne odpowiedzi\""
+      }
+    },
+    {
+      "name": "quote form: double-quoted, closed wording",
+      "text": "# PROJ-123 example - Research\n\n## Summary\n\nSome text.\n\n## Human gates\n\n1. ~~Approve research~~ — closed 2026-01-02: \"q5 ok, research zatwierdzony\"\n2. Approve plan (once written)\n3. Implement → Review → Fine\n\n## Changelog\n\n| Date | Change |\n| --- | --- |\n",
+      "expected": {
+        "state": "approved",
+        "gateText": "~~Approve research~~ — closed 2026-01-02: \"q5 ok, research zatwierdzony\""
+      }
+    },
+    {
+      "name": "quote form: double-quoted mid-line, struck text with brackets",
+      "text": "# PROJ-123 example - Research\n\n## Summary\n\nSome text.\n\n## Human gates\n\n1. ~~Approve research (and answer Questions 2–3)~~ — closed 2026-01-02: scope \"A: full (Recommended)\" and \"all suggestions from S2\"\n2. Approve plan (once written)\n3. Implement → Review → Fine\n\n## Changelog\n\n| Date | Change |\n| --- | --- |\n",
+      "expected": {
+        "state": "approved",
+        "gateText": "~~Approve research (and answer Questions 2–3)~~ — closed 2026-01-02: scope \"A: full (Recommended)\" and \"all suggestions from S2\""
+      }
+    },
+    {
+      "name": "quote form: typographic low-high quotes",
+      "text": "# PROJ-123 example - Research\n\n## Summary\n\nSome text.\n\n## Human gates\n\n1. ~~Approve research~~ — closed 2026-01-02: „akceptuję research”\n2. Approve plan (once written)\n3. Implement → Review → Fine\n\n## Changelog\n\n| Date | Change |\n| --- | --- |\n",
+      "expected": {
+        "state": "approved",
+        "gateText": "~~Approve research~~ — closed 2026-01-02: „akceptuję research”"
+      }
+    },
+    {
+      "name": "quote form: typographic curly quotes",
+      "text": "# PROJ-123 example - Research\n\n## Summary\n\nSome text.\n\n## Human gates\n\n1. ~~Approve research~~ — closed 2026-01-02: “research approved”\n2. Approve plan (once written)\n3. Implement → Review → Fine\n\n## Changelog\n\n| Date | Change |\n| --- | --- |\n",
+      "expected": {
+        "state": "approved",
+        "gateText": "~~Approve research~~ — closed 2026-01-02: “research approved”"
+      }
+    },
+    {
+      "name": "quote form: typographic low-high-left quotes",
+      "text": "# PROJ-123 example - Research\n\n## Summary\n\nSome text.\n\n## Human gates\n\n1. ~~Approve research~~ — closed 2026-01-02: „akceptuję research“\n2. Approve plan (once written)\n3. Implement → Review → Fine\n\n## Changelog\n\n| Date | Change |\n| --- | --- |\n",
+      "expected": {
+        "state": "approved",
+        "gateText": "~~Approve research~~ — closed 2026-01-02: „akceptuję research“"
+      }
+    },
+    {
+      "name": "quote form: empty double quote",
+      "text": "# PROJ-123 example - Research\n\n## Summary\n\nSome text.\n\n## Human gates\n\n1. ~~Approve research~~ — closed 2026-01-02: \"\"\n2. Approve plan (once written)\n3. Implement → Review → Fine\n\n## Changelog\n\n| Date | Change |\n| --- | --- |\n",
+      "expected": {
+        "state": "open",
+        "gateText": "~~Approve research~~ — closed 2026-01-02: \"\""
+      }
+    },
+    {
+      "name": "quote form: empty typographic quote",
+      "text": "# PROJ-123 example - Research\n\n## Summary\n\nSome text.\n\n## Human gates\n\n1. ~~Approve research~~ — closed 2026-01-02: “ ”\n2. Approve plan (once written)\n3. Implement → Review → Fine\n\n## Changelog\n\n| Date | Change |\n| --- | --- |\n",
+      "expected": {
+        "state": "open",
+        "gateText": "~~Approve research~~ — closed 2026-01-02: “ ”"
+      }
+    },
+    {
+      "name": "quote form: whitespace-only double quote",
+      "text": "# PROJ-123 example - Research\n\n## Summary\n\nSome text.\n\n## Human gates\n\n1. ~~Approve research~~ — closed 2026-01-02: \"  \"\n2. Approve plan (once written)\n3. Implement → Review → Fine\n\n## Changelog\n\n| Date | Change |\n| --- | --- |\n",
+      "expected": {
+        "state": "open",
+        "gateText": "~~Approve research~~ — closed 2026-01-02: \"  \""
+      }
+    },
+    {
+      "name": "quote form: double quote not closed on the line",
+      "text": "# PROJ-123 example - Research\n\n## Summary\n\nSome text.\n\n## Human gates\n\n1. ~~Approve research~~ — closed 2026-01-02: \"ok\nfine\"\n2. Approve plan (once written)\n\n## Changelog\n\n| Date | Change |\n| --- | --- |\n",
+      "expected": {
+        "state": "open",
+        "gateText": "~~Approve research~~ — closed 2026-01-02: \"ok"
+      }
+    },
+    {
+      "name": "quote form: quote only inside the struck text",
+      "text": "# PROJ-123 example - Research\n\n## Summary\n\nSome text.\n\n## Human gates\n\n1. ~~Approve research \"ok\"~~ — pending\n2. Approve plan (once written)\n3. Implement → Review → Fine\n\n## Changelog\n\n| Date | Change |\n| --- | --- |\n",
+      "expected": {
+        "state": "open",
+        "gateText": "~~Approve research \"ok\"~~ — pending"
+      }
+    },
+    {
+      "name": "quote form: single quotes are not a quote",
+      "text": "# PROJ-123 example - Research\n\n## Summary\n\nSome text.\n\n## Human gates\n\n1. ~~Approve research~~ — closed 2026-01-02: 'ok'\n2. Approve plan (once written)\n3. Implement → Review → Fine\n\n## Changelog\n\n| Date | Change |\n| --- | --- |\n",
+      "expected": {
+        "state": "open",
+        "gateText": "~~Approve research~~ — closed 2026-01-02: 'ok'"
+      }
+    },
+    {
+      "name": "quote form: not struck, double-quoted",
+      "text": "# PROJ-123 example - Research\n\n## Summary\n\nSome text.\n\n## Human gates\n\n1. Approve research — closed 2026-01-02: \"ok\"\n2. Approve plan (once written)\n3. Implement → Review → Fine\n\n## Changelog\n\n| Date | Change |\n| --- | --- |\n",
+      "expected": {
+        "state": "open",
+        "gateText": "Approve research — closed 2026-01-02: \"ok\""
+      }
+    },
+    {
+      "name": "quote form: not struck, backtick",
+      "text": "# PROJ-123 example - Research\n\n## Summary\n\nSome text.\n\n## Human gates\n\n1. Approve research — 2026-01-02 (`ok`)\n2. Approve plan (once written)\n3. Implement → Review → Fine\n\n## Changelog\n\n| Date | Change |\n| --- | --- |\n",
+      "expected": {
+        "state": "open",
+        "gateText": "Approve research — 2026-01-02 (`ok`)"
+      }
+    },
+    {
+      "name": "quote form: multi-line backtick, approved",
+      "text": "# PROJ-123 example - Research\n\n## Summary\n\nSome text.\n\n## Human gates\n\n1. ~~Approve research~~ — done (`Review notes\nQ1. stop the dirty working tree;\nQ2. A;\n\nUpdate the research and make the plan;`)\n2. Approve plan (once written)\n\n## Changelog\n\n| Date | Change |\n| --- | --- |\n",
+      "expected": {
+        "state": "approved",
+        "gateText": "~~Approve research~~ — done (`Review notes"
+      }
+    },
+    {
+      "name": "quote form: multi-line backtick, unclosed to end of section",
+      "text": "# PROJ-123 example - Research\n\n## Summary\n\nSome text.\n\n## Human gates\n\n1. ~~Approve research~~ — done (`Review notes\nQ1. A;\n",
+      "expected": {
+        "state": "open",
+        "gateText": "~~Approve research~~ — done (`Review notes"
+      }
+    },
+    {
+      "name": "quote form: multi-line backtick, cut by next list item",
+      "text": "# PROJ-123 example - Research\n\n## Summary\n\nSome text.\n\n## Human gates\n\n1. ~~Approve research~~ — done (`Review notes\n2. Approve plan (`x`)\n\n## Changelog\n\n| Date | Change |\n| --- | --- |\n",
+      "expected": {
+        "state": "open",
+        "gateText": "~~Approve research~~ — done (`Review notes"
+      }
+    },
+    {
+      "name": "quote form: multi-line backtick, cut by next heading",
+      "text": "# PROJ-123 example - Research\n\n## Summary\n\nSome text.\n\n## Human gates\n\n1. ~~Approve research~~ — done (`Review notes\n## Changelog\nclosing`)\n",
+      "expected": {
+        "state": "open",
+        "gateText": "~~Approve research~~ — done (`Review notes"
+      }
+    },
+    {
+      "name": "quote form: multi-line backtick, cut by a code fence",
+      "text": "# PROJ-123 example - Research\n\n## Summary\n\nSome text.\n\n## Human gates\n\n1. ~~Approve research~~ — done (`Review notes\n```\nclosing`)\n```\n\n## Changelog\n\n| Date | Change |\n| --- | --- |\n",
+      "expected": {
+        "state": "open",
+        "gateText": "~~Approve research~~ — done (`Review notes"
+      }
+    },
+    {
+      "name": "quote form: multi-line backtick, empty content",
+      "text": "# PROJ-123 example - Research\n\n## Summary\n\nSome text.\n\n## Human gates\n\n1. ~~Approve research~~ — done (`\n  `)\n2. Approve plan (once written)\n\n## Changelog\n\n| Date | Change |\n| --- | --- |\n",
+      "expected": {
+        "state": "open",
+        "gateText": "~~Approve research~~ — done (`"
+      }
+    },
+    {
+      "name": "quote form: struck through, no quote",
+      "text": "# PROJ-123 example - Research\n\n## Summary\n\nSome text.\n\n## Human gates\n\n1. ~~Approve research~~ — pending (this document)\n2. Approve plan (once written)\n3. Implement → Review → Fine\n\n## Changelog\n\n| Date | Change |\n| --- | --- |\n",
+      "expected": {
+        "state": "open",
+        "gateText": "~~Approve research~~ — pending (this document)"
+      }
+    },
+    {
+      "name": "quote form: struck through, no quote, bold done",
+      "text": "# PROJ-123 example - Research\n\n## Summary\n\nSome text.\n\n## Human gates\n\n1. ~~Approve research~~ — **Done**.\n2. Approve plan (once written)\n3. Implement → Review → Fine\n\n## Changelog\n\n| Date | Change |\n| --- | --- |\n",
+      "expected": {
+        "state": "open",
+        "gateText": "~~Approve research~~ — **Done**."
+      }
+    }
+  ],
+  "pairingCases": [
+    {
+      "name": "flat same key, open",
+      "plan": "docs/specs/proj-123.plan.md",
+      "research": [
+        {
+          "path": "docs/specs/proj-123.research.md",
+          "text": "# PROJ-123 example - Research\n\n## Summary\n\nSome text.\n\n## Human gates\n\n1. Approve research\n2. Approve plan (once written)\n3. Implement → Review → Fine\n\n## Changelog\n\n| Date | Change |\n| --- | --- |\n"
+        }
+      ],
+      "expected": {
+        "state": "open",
+        "researchPath": "docs/specs/proj-123.research.md"
+      }
+    },
+    {
+      "name": "flat key prefix, approved",
+      "plan": "docs/specs/proj-123-close-out.plan.md",
+      "research": [
+        {
+          "path": "docs/specs/proj-123.research.md",
+          "text": "# PROJ-123 example - Research\n\n## Summary\n\nSome text.\n\n## Human gates\n\n1. ~~Approve research~~ — 2026-01-02 (`ok`)\n2. Approve plan (once written)\n3. Implement → Review → Fine\n\n## Changelog\n\n| Date | Change |\n| --- | --- |\n"
+        }
+      ],
+      "expected": {
+        "state": "approved",
+        "researchPath": "docs/specs/proj-123.research.md"
+      }
+    },
+    {
+      "name": "flat longer number not a hit",
+      "plan": "docs/specs/proj-123.plan.md",
+      "research": [
+        {
+          "path": "docs/specs/proj-1230.research.md",
+          "text": "# PROJ-123 example - Research\n\n## Summary\n\nSome text.\n\n## Human gates\n\n1. Approve research\n2. Approve plan (once written)\n3. Implement → Review → Fine\n\n## Changelog\n\n| Date | Change |\n| --- | --- |\n"
+        }
+      ],
+      "expected": {
+        "state": "no-gate",
+        "researchPath": ""
+      }
+    },
+    {
+      "name": "flat other key",
+      "plan": "docs/specs/proj-123.plan.md",
+      "research": [
+        {
+          "path": "docs/specs/proj-456.research.md",
+          "text": "# PROJ-123 example - Research\n\n## Summary\n\nSome text.\n\n## Human gates\n\n1. Approve research\n2. Approve plan (once written)\n3. Implement → Review → Fine\n\n## Changelog\n\n| Date | Change |\n| --- | --- |\n"
+        }
+      ],
+      "expected": {
+        "state": "no-gate",
+        "researchPath": ""
+      }
+    },
+    {
+      "name": "flat no key, no match",
+      "plan": "docs/specs/notatki.plan.md",
+      "research": [
+        {
+          "path": "docs/specs/proj-123.research.md",
+          "text": "# PROJ-123 example - Research\n\n## Summary\n\nSome text.\n\n## Human gates\n\n1. Approve research\n2. Approve plan (once written)\n3. Implement → Review → Fine\n\n## Changelog\n\n| Date | Change |\n| --- | --- |\n"
+        }
+      ],
+      "expected": {
+        "state": "no-gate",
+        "researchPath": ""
+      }
+    },
+    {
+      "name": "flat no key, same stem",
+      "plan": "docs/specs/notatki.plan.md",
+      "research": [
+        {
+          "path": "docs/specs/notatki.research.md",
+          "text": "# PROJ-123 example - Research\n\n## Summary\n\nSome text.\n\n## Human gates\n\n1. Approve research\n2. Approve plan (once written)\n3. Implement → Review → Fine\n\n## Changelog\n\n| Date | Change |\n| --- | --- |\n"
+        }
+      ],
+      "expected": {
+        "state": "open",
+        "researchPath": "docs/specs/notatki.research.md"
+      }
+    },
+    {
+      "name": "flat key case-insensitive",
+      "plan": "docs/specs/PROJ-123-Close-Out.plan.md",
+      "research": [
+        {
+          "path": "docs/specs/proj-123.research.md",
+          "text": "# PROJ-123 example - Research\n\n## Summary\n\nSome text.\n\n## Human gates\n\n1. Approve research\n2. Approve plan (once written)\n3. Implement → Review → Fine\n\n## Changelog\n\n| Date | Change |\n| --- | --- |\n"
+        }
+      ],
+      "expected": {
+        "state": "open",
+        "researchPath": "docs/specs/proj-123.research.md"
+      }
+    },
+    {
+      "name": "flat research name upper-case",
+      "plan": "docs/specs/proj-123.plan.md",
+      "research": [
+        {
+          "path": "docs/specs/PROJ-123.research.md",
+          "text": "# PROJ-123 example - Research\n\n## Summary\n\nSome text.\n\n## Human gates\n\n1. Approve research\n2. Approve plan (once written)\n3. Implement → Review → Fine\n\n## Changelog\n\n| Date | Change |\n| --- | --- |\n"
+        }
+      ],
+      "expected": {
+        "state": "open",
+        "researchPath": "docs/specs/PROJ-123.research.md"
+      }
+    },
+    {
+      "name": "flat research suffix case differs",
+      "plan": "docs/specs/proj-123.plan.md",
+      "research": [
+        {
+          "path": "docs/specs/proj-123.Research.md",
+          "text": "# PROJ-123 example - Research\n\n## Summary\n\nSome text.\n\n## Human gates\n\n1. Approve research\n2. Approve plan (once written)\n3. Implement → Review → Fine\n\n## Changelog\n\n| Date | Change |\n| --- | --- |\n"
+        }
+      ],
+      "expected": {
+        "state": "no-gate",
+        "researchPath": ""
+      }
+    },
+    {
+      "name": "flat mixed, worst wins",
+      "plan": "docs/specs/proj-123-close-out.plan.md",
+      "research": [
+        {
+          "path": "docs/specs/proj-123-close-out.research.md",
+          "text": "# PROJ-123 example - Research\n\n## Summary\n\nSome text.\n\n## Human gates\n\n1. ~~Approve research~~ — 2026-01-02 (`ok`)\n2. Approve plan (once written)\n3. Implement → Review → Fine\n\n## Changelog\n\n| Date | Change |\n| --- | --- |\n"
+        },
+        {
+          "path": "docs/specs/proj-123.research.md",
+          "text": "# PROJ-123 example - Research\n\n## Summary\n\nSome text.\n\n## Human gates\n\n1. Approve research\n2. Approve plan (once written)\n3. Implement → Review → Fine\n\n## Changelog\n\n| Date | Change |\n| --- | --- |\n"
+        },
+        {
+          "path": "docs/specs/proj-123.v2.research.md",
+          "text": "# PROJ-123 example - Research\n\n## Summary\n\nSome text.\n\n## Human gates\n\n1. ~~Approve research~~ — 2026-01-02 (`ok`)\n2. Approve plan (once written)\n3. Implement → Review → Fine\n\n## Changelog\n\n| Date | Change |\n| --- | --- |\n"
+        },
+        {
+          "path": "docs/specs/proj-1230.research.md",
+          "text": "# PROJ-123 example - Research\n\n## Summary\n\nSome text.\n\n## Human gates\n\n1. Approve research\n2. Approve plan (once written)\n3. Implement → Review → Fine\n\n## Changelog\n\n| Date | Change |\n| --- | --- |\n"
+        }
+      ],
+      "expected": {
+        "state": "open",
+        "researchPath": "docs/specs/proj-123.research.md"
+      }
+    },
+    {
+      "name": "flat tie, first name wins",
+      "plan": "docs/specs/proj-123.plan.md",
+      "research": [
+        {
+          "path": "docs/specs/proj-123-b.research.md",
+          "text": "# PROJ-123 example - Research\n\n## Summary\n\nSome text.\n\n## Human gates\n\n1. Approve research\n2. Approve plan (once written)\n3. Implement → Review → Fine\n\n## Changelog\n\n| Date | Change |\n| --- | --- |\n"
+        },
+        {
+          "path": "docs/specs/proj-123-a.research.md",
+          "text": "# PROJ-123 example - Research\n\n## Summary\n\nSome text.\n\n## Human gates\n\n1. Approve research\n2. Approve plan (once written)\n3. Implement → Review → Fine\n\n## Changelog\n\n| Date | Change |\n| --- | --- |\n"
+        }
+      ],
+      "expected": {
+        "state": "open",
+        "researchPath": "docs/specs/proj-123-a.research.md"
+      }
+    },
+    {
+      "name": "folder, worst wins",
+      "plan": "docs/specs/proj-123-x/proj-123-x.plan.md",
+      "research": [
+        {
+          "path": "docs/specs/proj-123-x/proj-123-x.research.md",
+          "text": "# PROJ-123 example - Research\n\n## Summary\n\nSome text.\n\n## Human gates\n\n1. ~~Approve research~~ — 2026-01-02 (`ok`)\n2. Approve plan (once written)\n3. Implement → Review → Fine\n\n## Changelog\n\n| Date | Change |\n| --- | --- |\n"
+        },
+        {
+          "path": "docs/specs/proj-123-x/proj-123-x-delta.research.md",
+          "text": "# PROJ-123 example - Research\n\n## Summary\n\nSome text.\n\n## Human gates\n\n1. Approve research\n2. Approve plan (once written)\n3. Implement → Review → Fine\n\n## Changelog\n\n| Date | Change |\n| --- | --- |\n"
+        }
+      ],
+      "expected": {
+        "state": "open",
+        "researchPath": "docs/specs/proj-123-x/proj-123-x-delta.research.md"
+      }
+    },
+    {
+      "name": "folder, nested plan",
+      "plan": "docs/specs/proj-123-x/sub/a.plan.md",
+      "research": [
+        {
+          "path": "docs/specs/proj-123-x/proj-123-x.research.md",
+          "text": "# PROJ-123 example - Research\n\n## Summary\n\nSome text.\n\n## Human gates\n\n1. Approve research\n2. Approve plan (once written)\n3. Implement → Review → Fine\n\n## Changelog\n\n| Date | Change |\n| --- | --- |\n"
+        }
+      ],
+      "expected": {
+        "state": "open",
+        "researchPath": "docs/specs/proj-123-x/proj-123-x.research.md"
+      }
+    },
+    {
+      "name": "cross: flat research, folder plan",
+      "plan": "docs/specs/proj-123-x/proj-123-x.plan.md",
+      "research": [
+        {
+          "path": "docs/specs/proj-123.research.md",
+          "text": "# PROJ-123 example - Research\n\n## Summary\n\nSome text.\n\n## Human gates\n\n1. Approve research\n2. Approve plan (once written)\n3. Implement → Review → Fine\n\n## Changelog\n\n| Date | Change |\n| --- | --- |\n"
+        }
+      ],
+      "expected": {
+        "state": "no-gate",
+        "researchPath": ""
+      }
+    },
+    {
+      "name": "cross: folder research, flat plan",
+      "plan": "docs/specs/proj-123.plan.md",
+      "research": [
+        {
+          "path": "docs/specs/proj-123-x/proj-123-x.research.md",
+          "text": "# PROJ-123 example - Research\n\n## Summary\n\nSome text.\n\n## Human gates\n\n1. Approve research\n2. Approve plan (once written)\n3. Implement → Review → Fine\n\n## Changelog\n\n| Date | Change |\n| --- | --- |\n"
+        }
+      ],
+      "expected": {
+        "state": "no-gate",
+        "researchPath": ""
+      }
+    }
+  ]
+}

@@ -14,26 +14,38 @@
  *    record): `enabledMcpjsonServers` is the selection plus every catalog id
  *    already present in `.mcp.json` (CS_MCP_JSON_PATH), so servers that
  *    mcp-merge.mjs kept on disk stay enabled in Claude Code.
- *  - Every run: exactly one framework-owned entry under each of two hook
- *    events, both running the spec artifact guard (command
- *    FRAMEWORK_HOOK_COMMAND, the same launcher):
- *      - `hooks.PreToolUse`, matcher `Bash` — records when a shell command
- *        starts, so the post hook can find spec files it changed;
- *      - `hooks.PostToolUse`, matcher `Write|Edit|MultiEdit|Bash` — validates
- *        spec artifacts written by an edit tool or changed by a shell
- *        command.
- *    Both are written only when the launcher exists in the target
- *    (CS_HOOK_LAUNCHER_PATH), and removed otherwise, so the settings never
- *    point at a missing file. The same rule applies to each event on its
- *    own: a framework entry is found by the launcher path in its command; a
- *    stale framework entry (for example the older single `PostToolUse`
- *    entry with matcher `Write|Edit|MultiEdit`) is replaced in place, and
- *    every consumer hook (other events, other entries of these two events)
- *    is kept in order. A removal that empties `PreToolUse`, `PostToolUse` or
- *    `hooks` drops that key. A non-array `PreToolUse` or `PostToolUse` is
- *    refused.
+ *  - Every run: framework-owned hook entries keyed by (event, launcher) —
+ *    three entries, one per row of FRAMEWORK_HOOK_EVENTS, each running one
+ *    launcher command (framework launcher path in the command):
+ *      - `hooks.PreToolUse`, matcher `Bash`, spec artifact guard
+ *        (.claude/hooks/eversis-validate-spec.cjs) — records when a shell
+ *        command starts, so the post hook can find spec files it changed;
+ *      - `hooks.PreToolUse`, matcher `Write|Edit|MultiEdit`, research gate
+ *        guard (.claude/hooks/eversis-research-gate-guard.cjs) — refuses a
+ *        plan write or edit under docs/specs/ while the research gate of its
+ *        task is open; a settings entry, so it runs in the main session and
+ *        inside subagents;
+ *      - `hooks.PostToolUse`, matcher `Write|Edit|MultiEdit|Bash`, spec
+ *        artifact guard — validates spec artifacts written by an edit tool
+ *        or changed by a shell command.
+ *    Each entry is written only when its launcher exists in the target
+ *    (CS_HOOK_LAUNCHER_PATH for the spec artifact guard,
+ *    CS_GUARD_LAUNCHER_PATH for the research gate guard), and removed
+ *    otherwise, so the settings never point at a missing file. The rule
+ *    applies to each (event, launcher) pair on its own: a framework entry is
+ *    found by its launcher path in the command within its event; a stale
+ *    framework entry (for example the older single `PostToolUse` entry with
+ *    matcher `Write|Edit|MultiEdit`) is replaced in place; a missing entry
+ *    is appended at the end of its event array (so an existing install with
+ *    only the two spec artifact entries gains the research gate entry after
+ *    the `Bash` entry); and every consumer hook (other events, other entries
+ *    of these two events) is kept in order. A fresh `PreToolUse` array lists
+ *    the `Bash` entry first. Re-runs are byte-identical. A removal that
+ *    empties `PreToolUse`, `PostToolUse` or `hooks` drops that key. A
+ *    non-array `PreToolUse` or `PostToolUse` is refused before anything is
+ *    changed.
  *  - Remove-hook mode (CS_MODE=remove-hook, Claude deselected): only the
- *    framework hook entries (both events) are dropped from
+ *    framework hook entries (all three) are dropped from
  *    CS_EXISTING_JSON; nothing else is regenerated and no template or
  *    .claudeignore is read. Prints nothing when there is no existing file.
  */
@@ -52,52 +64,67 @@ const preserveExisting = process.env.CS_PRESERVE_EXISTING === 'true';
 const mcpJsonPath = process.env.CS_MCP_JSON_PATH ?? '';
 const serverListPath = process.env.CS_SERVER_LIST_PATH ?? '';
 const hookLauncherPath = process.env.CS_HOOK_LAUNCHER_PATH ?? '';
+const guardLauncherPath = process.env.CS_GUARD_LAUNCHER_PATH ?? '';
 const mode = process.env.CS_MODE ?? '';
 
-/** Launcher location as Claude Code sees it; identifies the framework entry. */
-const FRAMEWORK_HOOK_LAUNCHER = '.claude/hooks/eversis-validate-spec.cjs';
-const FRAMEWORK_HOOK_COMMAND = `node "\${CLAUDE_PROJECT_DIR}/${FRAMEWORK_HOOK_LAUNCHER}"`;
+/** Launcher locations as Claude Code sees them; each identifies its entries. */
+const SPEC_HOOK_LAUNCHER = '.claude/hooks/eversis-validate-spec.cjs';
+const RESEARCH_GATE_LAUNCHER = '.claude/hooks/eversis-research-gate-guard.cjs';
+
+function launcherCommand(launcher) {
+  return `node "\${CLAUDE_PROJECT_DIR}/${launcher}"`;
+}
+
 /**
- * Framework-owned entry per hook event, in the order the events are written
- * into a new `hooks` object. `PreToolUse` on Bash records the start of a
- * shell command; `PostToolUse` validates what an edit tool or that shell
- * command changed. Both run the same launcher command.
+ * Framework-owned entries, one row per (event, launcher), in the order they
+ * are written into a new `hooks` object and a new event array. `PreToolUse`
+ * on Bash records the start of a shell command (spec artifact guard);
+ * `PreToolUse` on Write|Edit|MultiEdit runs the research gate guard;
+ * `PostToolUse` validates what an edit tool or a shell command changed
+ * (spec artifact guard).
  */
 const FRAMEWORK_HOOK_EVENTS = [
-  { event: 'PreToolUse', matcher: 'Bash' },
-  { event: 'PostToolUse', matcher: 'Write|Edit|MultiEdit|Bash' },
+  { event: 'PreToolUse', matcher: 'Bash', launcher: SPEC_HOOK_LAUNCHER },
+  { event: 'PreToolUse', matcher: 'Write|Edit|MultiEdit', launcher: RESEARCH_GATE_LAUNCHER },
+  { event: 'PostToolUse', matcher: 'Write|Edit|MultiEdit|Bash', launcher: SPEC_HOOK_LAUNCHER },
 ];
 
-function frameworkHookEntry(matcher) {
+/** Owned event names, in first-appearance order of FRAMEWORK_HOOK_EVENTS. */
+const OWNED_EVENTS = [...new Set(FRAMEWORK_HOOK_EVENTS.map((row) => row.event))];
+
+function frameworkHookEntry(row) {
   return {
-    matcher,
-    hooks: [{ type: 'command', command: FRAMEWORK_HOOK_COMMAND }],
+    matcher: row.matcher,
+    hooks: [{ type: 'command', command: launcherCommand(row.launcher) }],
   };
 }
 
-function isFrameworkHook(hook) {
+function runsLauncher(hook, launcher) {
   return (
     hook !== null &&
     typeof hook === 'object' &&
     typeof hook.command === 'string' &&
-    hook.command.replace(/\\/g, '/').includes(FRAMEWORK_HOOK_LAUNCHER)
+    hook.command.replace(/\\/g, '/').includes(launcher)
   );
 }
 
 /**
  * Bring `settings.hooks.PreToolUse` and `settings.hooks.PostToolUse` to the
- * wanted state: one framework entry per event (FRAMEWORK_HOOK_EVENTS) when
- * `wanted`, none otherwise. Each event is handled on its own: inner hooks
- * that run the framework launcher are stripped from every entry; an entry
- * left with no hooks by that strip is dropped. The framework entry goes where
- * the first stripped entry was (or at the end), so re-runs are
- * byte-identical, consumer order is kept, and an older framework entry with
- * a different matcher is upgraded in the same position. An event array or a
- * `hooks` object emptied by removal is dropped. Mutates `settings`.
+ * wanted state: one framework entry per row of FRAMEWORK_HOOK_EVENTS whose
+ * launcher is wanted (`wanted(launcher)` is true), none for the others.
+ * Each event is handled on its own: inner hooks that run one of that
+ * event's framework launchers are stripped from every entry; an entry left
+ * with no hooks by that strip is dropped. A wanted framework entry goes
+ * where the first entry stripped for its launcher was (or at the end of the
+ * array), so re-runs are byte-identical, consumer order is kept, and an
+ * older framework entry with a different matcher is upgraded in the same
+ * position. An event array or a `hooks` object emptied by removal is
+ * dropped. Mutates `settings`.
  */
 function applyFrameworkHook(settings, wanted) {
+  const anyWanted = FRAMEWORK_HOOK_EVENTS.some((row) => wanted(row.launcher));
   if (settings.hooks === undefined) {
-    if (!wanted) return;
+    if (!anyWanted) return;
     settings.hooks = {};
   } else if (
     typeof settings.hooks !== 'object' ||
@@ -110,7 +137,7 @@ function applyFrameworkHook(settings, wanted) {
   }
   // Check every owned event before changing any, so a refusal leaves no
   // half-merged state behind.
-  for (const { event } of FRAMEWORK_HOOK_EVENTS) {
+  for (const event of OWNED_EVENTS) {
     const value = settings.hooks[event];
     if (value !== undefined && !Array.isArray(value)) {
       fail(
@@ -120,8 +147,9 @@ function applyFrameworkHook(settings, wanted) {
   }
 
   let removedAny = false;
-  for (const { event, matcher } of FRAMEWORK_HOOK_EVENTS) {
-    if (applyFrameworkHookEvent(settings.hooks, event, matcher, wanted)) removedAny = true;
+  for (const event of OWNED_EVENTS) {
+    const rows = FRAMEWORK_HOOK_EVENTS.filter((row) => row.event === event);
+    if (applyFrameworkHookEvent(settings.hooks, event, rows, wanted)) removedAny = true;
   }
   if (removedAny && Object.keys(settings.hooks).length === 0) {
     delete settings.hooks;
@@ -129,31 +157,46 @@ function applyFrameworkHook(settings, wanted) {
 }
 
 /**
- * Apply the framework entry rule to one event array of `hooks` (see
- * applyFrameworkHook). Returns true when a framework hook was stripped.
- * Mutates `hooks`.
+ * Apply the framework entry rule to one event array of `hooks` for that
+ * event's rows (see applyFrameworkHook). Returns true when a framework hook
+ * was stripped. Mutates `hooks`.
  */
-function applyFrameworkHookEvent(hooks, event, matcher, wanted) {
+function applyFrameworkHookEvent(hooks, event, rows, wanted) {
   const hadEvent = hooks[event] !== undefined;
   const current = hadEvent ? hooks[event] : [];
+  const isOwned = (hook) => rows.some((row) => runsLauncher(hook, row.launcher));
 
   const next = [];
-  let insertAt = -1;
+  // Position in `next` of the first entry stripped for each row, or -1.
+  const insertAt = rows.map(() => -1);
   let removedAny = false;
   for (const entry of current) {
     const inner = entry && typeof entry === 'object' && Array.isArray(entry.hooks) ? entry.hooks : null;
-    if (!inner || !inner.some(isFrameworkHook)) {
+    if (!inner || !inner.some(isOwned)) {
       next.push(entry);
       continue;
     }
     removedAny = true;
-    if (insertAt === -1) insertAt = next.length;
-    const kept = inner.filter((hook) => !isFrameworkHook(hook));
+    rows.forEach((row, i) => {
+      if (insertAt[i] === -1 && inner.some((hook) => runsLauncher(hook, row.launcher))) {
+        insertAt[i] = next.length;
+      }
+    });
+    const kept = inner.filter((hook) => !isOwned(hook));
     if (kept.length > 0) next.push({ ...entry, hooks: kept });
   }
-  if (wanted) {
-    next.splice(insertAt === -1 ? next.length : insertAt, 0, frameworkHookEntry(matcher));
-  }
+
+  // Wanted rows with a known position go back there (highest position
+  // first, so earlier positions stay valid; rows that share a position keep
+  // row order); the others are appended in row order.
+  const placed = rows
+    .map((row, i) => ({ row, i, at: insertAt[i] }))
+    .filter((item) => wanted(item.row.launcher) && item.at !== -1)
+    .sort((a, b) => b.at - a.at || b.i - a.i);
+  for (const item of placed) next.splice(item.at, 0, frameworkHookEntry(item.row));
+  rows.forEach((row, i) => {
+    if (wanted(row.launcher) && insertAt[i] === -1) next.push(frameworkHookEntry(row));
+  });
 
   if (next.length > 0 || (hadEvent && !removedAny)) {
     hooks[event] = next;
@@ -174,7 +217,7 @@ if (mode === 'remove-hook') {
   if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
     fail('Existing .claude/settings.json is not a JSON object.');
   }
-  applyFrameworkHook(parsed, false);
+  applyFrameworkHook(parsed, () => false);
   process.stdout.write(`${JSON.stringify(parsed, null, 2)}\n`);
   process.exit(0);
 } else if (mode !== '') {
@@ -286,6 +329,10 @@ if (preserveExisting) {
 }
 result.enabledMcpjsonServers = enabled;
 
-applyFrameworkHook(result, Boolean(hookLauncherPath) && fs.existsSync(hookLauncherPath));
+const launcherPresent = {
+  [SPEC_HOOK_LAUNCHER]: Boolean(hookLauncherPath) && fs.existsSync(hookLauncherPath),
+  [RESEARCH_GATE_LAUNCHER]: Boolean(guardLauncherPath) && fs.existsSync(guardLauncherPath),
+};
+applyFrameworkHook(result, (launcher) => launcherPresent[launcher] === true);
 
 process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);

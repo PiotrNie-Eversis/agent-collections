@@ -536,6 +536,9 @@ _assert_pi_tree() {
   # Pi: the file-exclusions extension and the merged .piignore it reads.
   grep -qF "$PI_MARKER" "${target}/.pi/extensions/eversis-file-exclusions.ts" 2>/dev/null \
     || { echo "FAIL: ${label}: missing generated .pi/extensions/eversis-file-exclusions.ts"; exit 1; }
+  # Pi: the research gate extension (refuses plan writes while research is open).
+  grep -qF "$PI_MARKER" "${target}/.pi/extensions/eversis-research-gate.ts" 2>/dev/null \
+    || { echo "FAIL: ${label}: missing generated .pi/extensions/eversis-research-gate.ts"; exit 1; }
   grep -qF '# agent-collections framework [begin]' "${target}/.piignore" 2>/dev/null \
     || { echo "FAIL: ${label}: .piignore missing or has no framework block"; exit 1; }
   grep -qxF '!.env.example' "${target}/.piignore" 2>/dev/null \
@@ -717,6 +720,8 @@ bash "${ROOT}/scripts/setup-agent-collections.sh" \
   && { echo "FAIL: (c) .pi/extensions/eversis-review.ts survived Pi deselect"; exit 1; }
 [[ -e "${TARGET_CURSOR_PI}/.pi/extensions/eversis-file-exclusions.ts" ]] \
   && { echo "FAIL: (c) .pi/extensions/eversis-file-exclusions.ts survived Pi deselect"; exit 1; }
+[[ -e "${TARGET_CURSOR_PI}/.pi/extensions/eversis-research-gate.ts" ]] \
+  && { echo "FAIL: (c) .pi/extensions/eversis-research-gate.ts survived Pi deselect"; exit 1; }
 # .piignore is the person's file and stays after a Pi deselect.
 [[ -f "${TARGET_CURSOR_PI}/.piignore" ]] || { echo "FAIL: (c) Pi deselect removed .piignore"; exit 1; }
 [[ -e "${TARGET_CURSOR_PI}/.pi/eversis-state" ]] \
@@ -2301,7 +2306,9 @@ _run_doctor_case "" "$DOCTOR_LOG" \
 for _line in 'Node: ' 'Framework home: ' 'Agents: claude,cursor' 'Claude skills mirror: Verified' \
   'Cursor skills mirror: Verified' 'Claude hook entry: ' 'Claude hook launcher: ' \
   'Claude hook self-test: eversis-validate-spec self-test: ok' \
-  'Claude plan review guard self-test: eversis-plan-review-guard self-test: ok' 'Doctor: all '; do
+  'Claude plan review guard self-test: eversis-plan-review-guard self-test: ok' \
+  'Claude research gate guard entry: ' \
+  'Claude research gate guard self-test: eversis-research-gate-guard self-test: ok' 'Doctor: all '; do
   grep -qF "$_line" "$DOCTOR_LOG" \
     || { echo "FAIL: (d1) --doctor output lacks '${_line}'"; cat "$DOCTOR_LOG"; exit 1; }
 done
@@ -2441,6 +2448,41 @@ bash "${ROOT}/scripts/setup-agent-collections.sh" \
 _run_doctor_case "" "$DOCTOR_LOG" \
   || { echo "FAIL: (d11) --doctor after --upgrade --sync should exit 0"; cat "$DOCTOR_LOG"; exit 1; }
 grep -qF 'FAIL' "$DOCTOR_LOG" && { echo "FAIL: (d11) --doctor after --upgrade --sync printed a FAIL line"; cat "$DOCTOR_LOG"; exit 1; }
+
+# (d12) only the research gate guard entry removed from .claude/settings.json
+# (the spec artifact hook entries stay) → exit 1, the guard entry line fails
+# naming the guard launcher, and the spec artifact entry line stays OK.
+cp "$DOCTOR_SETTINGS" "${TMP}/doctor-settings-backup.json"
+node -e '
+  const fs = require("fs");
+  const p = process.argv[1];
+  const j = JSON.parse(fs.readFileSync(p, "utf8"));
+  j.hooks.PreToolUse = j.hooks.PreToolUse.filter((e) =>
+    !(e.hooks || []).some((h) => String(h.command).includes(".claude/hooks/eversis-research-gate-guard.cjs")));
+  fs.writeFileSync(p, JSON.stringify(j, null, 2) + "\n");
+' "$DOCTOR_SETTINGS"
+_run_doctor_case "" "$DOCTOR_LOG" \
+  && { echo "FAIL: (d12) --doctor without the research gate guard entry should exit 1"; cat "$DOCTOR_LOG"; exit 1; }
+grep -F 'FAIL' "$DOCTOR_LOG" | grep -F 'Claude research gate guard entry' | grep -qF '.claude/hooks/eversis-research-gate-guard.cjs' \
+  || { echo "FAIL: (d12) --doctor did not name the missing research gate guard entry"; cat "$DOCTOR_LOG"; exit 1; }
+grep -F 'FAIL' "$DOCTOR_LOG" | grep -qF 'Claude hook entry' \
+  && { echo "FAIL: (d12) --doctor blamed the intact spec artifact hook entries"; cat "$DOCTOR_LOG"; exit 1; }
+cp "${TMP}/doctor-settings-backup.json" "$DOCTOR_SETTINGS"
+
+# (d13) the gate-state reader next to the guard deleted → exit 1, the guard
+# self-test line fails (the guard cannot load its reader).
+DOCTOR_GATE_READER="${TARGET_DOCTOR}/.claude/hooks/eversis-gate-state.cjs"
+[[ -f "$DOCTOR_GATE_READER" ]] || { echo "FAIL: (d13) install lacks .claude/hooks/eversis-gate-state.cjs"; exit 1; }
+mv "$DOCTOR_GATE_READER" "${TMP}/doctor-gate-reader-backup.cjs"
+_run_doctor_case "" "$DOCTOR_LOG" \
+  && { echo "FAIL: (d13) --doctor without the gate-state reader should exit 1"; cat "$DOCTOR_LOG"; exit 1; }
+grep -F 'FAIL' "$DOCTOR_LOG" | grep -qF 'Claude research gate guard self-test' \
+  || { echo "FAIL: (d13) --doctor did not fail the research gate guard self-test"; cat "$DOCTOR_LOG"; exit 1; }
+mv "${TMP}/doctor-gate-reader-backup.cjs" "$DOCTOR_GATE_READER"
+
+# (d14) everything restored → healthy again.
+_run_doctor_case "" "$DOCTOR_LOG" \
+  || { echo "FAIL: (d14) --doctor after restoring the guard entry and reader should exit 0"; cat "$DOCTOR_LOG"; exit 1; }
 
 if [[ "$ELAPSED" -gt 300 ]]; then
   echo "WARN: smoke exceeded 5 minutes (${ELAPSED}s)"

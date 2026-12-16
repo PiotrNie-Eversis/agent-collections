@@ -3,7 +3,9 @@
 # (.claude/settings.json seed-once + permissions.deny/enabledMcpjsonServers
 # refresh-every-run split, Q8 in claude-code-setup.plan.md), the framework
 # spec artifact hook entries (PreToolUse on Bash and PostToolUse on
-# Write|Edit|MultiEdit|Bash), and remove_claude_framework_hook().
+# Write|Edit|MultiEdit|Bash), the research gate guard entry (PreToolUse on
+# Write|Edit|MultiEdit; entries keyed by event and launcher), and
+# remove_claude_framework_hook().
 #
 # Usage (from repo root):
 #   bash scripts/lib/setup-agent-collections/claude-settings-merge.test.sh
@@ -522,6 +524,159 @@ else
   _fail "remove-hook: absent settings file stays absent"
 fi
 rm -f "$LAUNCHER"
+
+# Research gate guard entry: owned entries keyed by (event, launcher). The
+# guard has its own PreToolUse entry (Write|Edit|MultiEdit), written only when
+# its launcher exists, next to the spec artifact PreToolUse (Bash) entry.
+GUARD="${TARGET_DIR}/.claude/hooks/eversis-research-gate-guard.cjs"
+GUARD_COMMAND='node "${CLAUDE_PROJECT_DIR}/.claude/hooks/eversis-research-gate-guard.cjs"'
+FW_GUARD='Write|Edit|MultiEdit'
+# Prints "PreToolUse=<order> PostToolUse=<order> keys=<event keys>", where
+# each order lists the entries joined with ";": SPEC[<matcher>] for a spec
+# artifact entry, GATE[<matcher>] for a research gate guard entry, the bare
+# matcher for a consumer entry. "(bad command)" marks a framework entry whose
+# hooks are not exactly its one launcher command.
+_owned_summary() {
+  node -e '
+    const j = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8"));
+    const spec = process.argv[2];
+    const gate = process.argv[3];
+    const label = (e) => {
+      const hooks = e.hooks || [];
+      const cmds = hooks.map((h) => String(h.command));
+      const exact = (c) => hooks.length === 1 && hooks[0].type === "command" && cmds[0] === c;
+      if (cmds.some((c) => c.includes(".claude/hooks/eversis-validate-spec.cjs"))) return `SPEC[${e.matcher}]${exact(spec) ? "" : "(bad command)"}`;
+      if (cmds.some((c) => c.includes(".claude/hooks/eversis-research-gate-guard.cjs"))) return `GATE[${e.matcher}]${exact(gate) ? "" : "(bad command)"}`;
+      return e.matcher;
+    };
+    const out = [];
+    for (const ev of ["PreToolUse", "PostToolUse"]) {
+      out.push(`${ev}=${((j.hooks && j.hooks[ev]) || []).map(label).join(";")}`);
+    }
+    out.push(`keys=${Object.keys(j.hooks || {}).join(",")}`);
+    console.log(out.join(" "));
+  ' "$SETTINGS" "$FW_COMMAND" "$GUARD_COMMAND"
+}
+
+echo '// launcher stub' > "$LAUNCHER"
+echo '// guard stub' > "$GUARD"
+rm -f "$SETTINGS"
+merge_claude_settings
+WANT_ALL="PreToolUse=SPEC[${FW_PRE}];GATE[${FW_GUARD}] PostToolUse=SPEC[${FW_POST}] keys=PreToolUse,PostToolUse"
+if [[ "$(_owned_summary)" == "$WANT_ALL" ]]; then
+  _pass "guard: fresh install has both PreToolUse entries in order (Bash first) and the PostToolUse entry"
+else
+  _fail "guard: fresh install has both PreToolUse entries in order (Bash first) and the PostToolUse entry (got: $(_owned_summary))"
+fi
+cp "$SETTINGS" "${TARGET_DIR}/settings.guard-first"
+merge_claude_settings
+if cmp -s "$SETTINGS" "${TARGET_DIR}/settings.guard-first"; then
+  _pass "guard: re-run is byte-identical"
+else
+  _fail "guard: re-run is byte-identical"
+fi
+
+# An existing install with only the two spec artifact entries gains the
+# guard entry right after the Bash entry; the re-run is byte-identical.
+node -e '
+  const fs = require("fs");
+  const p = process.argv[1];
+  const j = JSON.parse(fs.readFileSync(p, "utf8"));
+  j.hooks = {
+    PreToolUse: [{ matcher: "Bash", hooks: [{ type: "command", command: process.argv[2] }] }],
+    PostToolUse: [{ matcher: "Write|Edit|MultiEdit|Bash", hooks: [{ type: "command", command: process.argv[2] }] }],
+  };
+  fs.writeFileSync(p, JSON.stringify(j, null, 2) + "\n");
+' "$SETTINGS" "$FW_COMMAND"
+merge_claude_settings
+if [[ "$(_owned_summary)" == "$WANT_ALL" ]]; then
+  _pass "guard: an install with only the two old entries gains the guard entry after the Bash entry"
+else
+  _fail "guard: an install with only the two old entries gains the guard entry after the Bash entry (got: $(_owned_summary))"
+fi
+cp "$SETTINGS" "${TARGET_DIR}/settings.guard-upgraded"
+merge_claude_settings
+if cmp -s "$SETTINGS" "${TARGET_DIR}/settings.guard-upgraded"; then
+  _pass "guard: re-run after gaining the guard entry is byte-identical"
+else
+  _fail "guard: re-run after gaining the guard entry is byte-identical"
+fi
+
+# Consumer PreToolUse hooks around both framework entries stay in place; a
+# stale guard entry (old matcher, old command form) is upgraded in place.
+node -e '
+  const fs = require("fs");
+  const p = process.argv[1];
+  const j = JSON.parse(fs.readFileSync(p, "utf8"));
+  j.hooks = {
+    PreToolUse: [
+      { matcher: "Read", hooks: [{ type: "command", command: "echo consumer-pre-first" }] },
+      { matcher: "Bash", hooks: [{ type: "command", command: process.argv[2] }] },
+      { matcher: "Glob", hooks: [{ type: "command", command: "echo consumer-pre-middle" }] },
+      { matcher: "Write", hooks: [{ type: "command", command: "node .claude/hooks/eversis-research-gate-guard.cjs" }] },
+      { matcher: "Task", hooks: [{ type: "command", command: "echo consumer-pre-last" }] },
+    ],
+    PostToolUse: [{ matcher: "Write|Edit|MultiEdit|Bash", hooks: [{ type: "command", command: process.argv[2] }] }],
+  };
+  fs.writeFileSync(p, JSON.stringify(j, null, 2) + "\n");
+' "$SETTINGS" "$FW_COMMAND"
+merge_claude_settings
+if [[ "$(_owned_summary)" == "PreToolUse=Read;SPEC[${FW_PRE}];Glob;GATE[${FW_GUARD}];Task PostToolUse=SPEC[${FW_POST}] keys=PreToolUse,PostToolUse" ]]; then
+  _pass "guard: consumer PreToolUse hooks kept in place, stale guard entry upgraded in place"
+else
+  _fail "guard: consumer PreToolUse hooks kept in place, stale guard entry upgraded in place (got: $(_owned_summary))"
+fi
+grep -qF 'echo consumer-pre-first' "$SETTINGS" && grep -qF 'echo consumer-pre-middle' "$SETTINGS" \
+  && grep -qF 'echo consumer-pre-last' "$SETTINGS" \
+  && _pass "guard: consumer hook commands unchanged" \
+  || _fail "guard: consumer hook commands unchanged"
+
+# Guard launcher missing → only the guard entry is absent.
+rm -f "$GUARD"
+merge_claude_settings
+if [[ "$(_owned_summary)" == "PreToolUse=Read;SPEC[${FW_PRE}];Glob;Task PostToolUse=SPEC[${FW_POST}] keys=PreToolUse,PostToolUse" ]]; then
+  _pass "guard: guard launcher missing → only the guard entry absent"
+else
+  _fail "guard: guard launcher missing → only the guard entry absent (got: $(_owned_summary))"
+fi
+
+# Spec launcher missing, guard launcher present → only the guard entry stays;
+# the PreToolUse key keeps its place.
+echo '// guard stub' > "$GUARD"
+echo '{}' > "$SETTINGS"
+echo '// launcher stub' > "$LAUNCHER"
+merge_claude_settings
+rm -f "$LAUNCHER"
+merge_claude_settings
+if [[ "$(_owned_summary)" == "PreToolUse=GATE[${FW_GUARD}] PostToolUse= keys=PreToolUse" ]]; then
+  _pass "guard: spec launcher missing → only the guard entry kept"
+else
+  _fail "guard: spec launcher missing → only the guard entry kept (got: $(_owned_summary))"
+fi
+
+# remove-hook drops all three framework entries and keeps consumer hooks.
+cat > "$SETTINGS" <<'JSON'
+{
+  "hooks": {
+    "PreToolUse": [
+      { "matcher": "Bash", "hooks": [ { "type": "command", "command": "node \"${CLAUDE_PROJECT_DIR}/.claude/hooks/eversis-validate-spec.cjs\"" } ] },
+      { "matcher": "Read", "hooks": [ { "type": "command", "command": "echo consumer-pre" } ] },
+      { "matcher": "Write|Edit|MultiEdit", "hooks": [ { "type": "command", "command": "node \"${CLAUDE_PROJECT_DIR}/.claude/hooks/eversis-research-gate-guard.cjs\"" } ] }
+    ],
+    "PostToolUse": [
+      { "matcher": "Write|Edit|MultiEdit|Bash", "hooks": [ { "type": "command", "command": "node \"${CLAUDE_PROJECT_DIR}/.claude/hooks/eversis-validate-spec.cjs\"" } ] },
+      { "matcher": "Bash", "hooks": [ { "type": "command", "command": "echo consumer-post" } ] }
+    ]
+  }
+}
+JSON
+remove_claude_framework_hook >/dev/null
+if [[ "$(_owned_summary)" == "PreToolUse=Read PostToolUse=Bash keys=PreToolUse,PostToolUse" ]]; then
+  _pass "remove-hook: all three framework entries dropped, consumer hooks kept"
+else
+  _fail "remove-hook: all three framework entries dropped, consumer hooks kept (got: $(_owned_summary))"
+fi
+rm -f "$GUARD"
 
 echo ""
 echo "  ✅  All ${PASS} claude-settings-merge unit tests passed."

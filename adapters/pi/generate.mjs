@@ -21,6 +21,10 @@
  *                                               (blocks reads/writes, filters search
  *                                               results, guards .piignore);
  *                                               copied unchanged
+ *   .pi/extensions/eversis-research-gate.ts     refuses edit / write of a docs/specs/
+ *                                               plan while its research gate is open
+ *                                               (carries the gate-state reader);
+ *                                               copied unchanged
  *   .pi/settings.json                           seeded once when absent (consumer-owned after)
  *
  * Framework skills (.ai/skills/eversis-*) are NOT emitted here — the installer
@@ -88,6 +92,7 @@ const EXTENSION_REL = ".pi/extensions/eversis-context-budget.ts";
 const PROCESS_RULES_EXTENSION_REL = ".pi/extensions/eversis-process-rules.ts";
 const REVIEW_EXTENSION_REL = ".pi/extensions/eversis-review.ts";
 const FILE_EXCLUSIONS_EXTENSION_REL = ".pi/extensions/eversis-file-exclusions.ts";
+const RESEARCH_GATE_EXTENSION_REL = ".pi/extensions/eversis-research-gate.ts";
 const SETTINGS_REL = ".pi/settings.json";
 const STACK_OVERLAY_REL = ".cursor/rules/eversis-project-stack.mdc";
 const STACK_TEMPLATE_REL = "templates/eversis-project-stack.example.mdc";
@@ -151,6 +156,7 @@ const EXTENSION_ASSET = path.join(ADAPTER_DIR, "assets", "eversis-context-budget
 const PROCESS_RULES_ASSET = path.join(ADAPTER_DIR, "assets", "eversis-process-rules.ts");
 const REVIEW_ASSET = path.join(ADAPTER_DIR, "assets", "eversis-review.ts");
 const FILE_EXCLUSIONS_ASSET = path.join(ADAPTER_DIR, "assets", "eversis-file-exclusions.ts");
+const RESEARCH_GATE_ASSET = path.join(ADAPTER_DIR, "assets", "eversis-research-gate.ts");
 const SETTINGS_ASSET = path.join(ADAPTER_DIR, "assets", "settings.json");
 
 function fail(message) {
@@ -933,6 +939,10 @@ function generate(repoRoot, outRoot, frameworkPrefix, check) {
     readFileOrFail(FILE_EXCLUSIONS_ASSET, "file-exclusions extension asset"),
   );
   emitter.emit(FILE_EXCLUSIONS_EXTENSION_REL, `${GENERATED_MARKER_TS}\n${fileExclusionsSource}`);
+  const researchGateSource = normalizeNewlines(
+    readFileOrFail(RESEARCH_GATE_ASSET, "research-gate extension asset"),
+  );
+  emitter.emit(RESEARCH_GATE_EXTENSION_REL, `${GENERATED_MARKER_TS}\n${researchGateSource}`);
 
   // 5. Orphans, then the consumer-owned settings seed.
   cleanupOrphans(targetRoot, emitter, promptIds, skillIds);
@@ -969,7 +979,7 @@ function main() {
 
   const removed = emitter.written.filter((w) => w.startsWith("removed "));
   console.log(
-    `generated Pi adapter: ${promptCount} prompt(s), ${skillCount} role skill(s), APPEND_SYSTEM.md, context-budget, process-rules, review and file-exclusions extensions${seeded ? ", settings.json (seeded)" : ""}`,
+    `generated Pi adapter: ${promptCount} prompt(s), ${skillCount} role skill(s), APPEND_SYSTEM.md, context-budget, process-rules, review, file-exclusions and research-gate extensions${seeded ? ", settings.json (seeded)" : ""}`,
   );
   if (removed.length > 0) {
     console.log(`removed ${removed.length} orphan generated file(s):`);

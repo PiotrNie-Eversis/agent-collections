@@ -61,6 +61,21 @@ Stable prompt id under `.ai/prompts/` remains SSOT. Claude Code does **not** con
 
 This adapter writes no agent files (`.cursor/agents/` is not emitted). Cursor also reads the role subagents the Claude adapter generates in `.claude/agents/` (`eversis-context-engineer`, `eversis-architect`, `eversis-plan-reviewer`, `eversis-code-reviewer`; see [`adapters/claude/README.md`](../claude/README.md) "Generated agents"). Cursor ignores Claude Code's `tools` allow-list and reads `readonly` instead, so the Code Reviewer carries `readonly: true`. The Plan Reviewer sets no `readonly`, because it writes its report: in Cursor its limit to `*.plan-review.md` is an instruction in the agent body only. Whether Cursor runs the agent-file `hooks` block (the Claude Code guard `.claude/hooks/eversis-plan-review-guard.cjs`) is unverified, so treat the limit as not enforced in Cursor. In a Cursor-only install there is no Plan Reviewer agent file; the Engineering Manager runs the plan review prompt itself as a fallback, possibly in the same session, and says so at the plan gate.
 
+## Research gate guard
+
+The research gate guard is **not enforced** in Cursor. This adapter writes no `.cursor/hooks.json` entry and no `.cursor/hooks/` files, so Cursor does not stop a plan write while the research gate of its task is open.
+
+No hand-check fact failed: the check on a real Cursor build was not run. The Cursor hook facts the guard needs are therefore unproven:
+
+- which field of the hook input carries the file path of a write;
+- whether every kind of file edit arrives as a `Write`;
+- whether exit code 2 blocks the write and the message reaches the agent;
+- which field carries the project root.
+
+Cursor's documentation says it can also load Claude Code hooks from `.claude/settings.json` as "third-party hooks". In an install with both Claude Code and Cursor, that file holds the guard entry, so Cursor might run the Claude Code guard too. Whether this is on by default, and what the guard does with Cursor's input, is unverified: do not count it as enforcement in Cursor.
+
+The Engineering Manager's gate rules still apply in Cursor: research is approved by the person before the plan starts, as an instruction only. Claude Code and Pi enforce the guard with the same rules: see "Research gate guard" in [`adapters/claude/README.md`](../claude/README.md) and "Research gate" in [`adapters/pi/README.md`](../pi/README.md).
+
 ## Exceptions (not generated)
 
 | Path | Reason |
