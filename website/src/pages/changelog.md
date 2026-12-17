@@ -21,6 +21,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.7.1] — 2026-12-17
+
 ### Fixed
 
 - **Pi on Windows: a search through `..` behind a link is checked, and judging stops sooner (AC-113)** — in Git Bash, `grep -rn x link/../src` and `cd link && grep -rn x ../src` go up from the target of a link or junction, but the file-exclusion extension read `..` as text on Windows. Such a search could be left unchecked and show lines of an excluded file. On Windows a folder with `..` behind a link or junction now never counts as reaching nothing, so its result is checked line by line. The file lookups for one checked result now also stop after 1.5 seconds; on Windows the old count limit alone took 6–10 seconds. Lines after the limit are hidden and counted, as before.

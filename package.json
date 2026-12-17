@@ -1,6 +1,6 @@
 {
   "name": "agent-collections",
-  "version": "0.7.0",
+  "version": "0.7.1",
   "private": true,
   "description": "Agent Collections — vendor-neutral multi-agent framework core",
   "scripts": {
