@@ -211,6 +211,83 @@ test("extension load error: exit 1 and stderr, no response", () => {
 test("stderr alone fails with 'Pi wrote to stderr:'", () => {
   const result = run(response(fullCommands()), { stderr: "warning: something\n" });
   assert.deepEqual(result.problems, ["Pi wrote to stderr: warning: something"]);
+  assert.ok(!result.info.some((i) => i.startsWith(NO_MODEL_INFO_PREFIX)));
+});
+
+// Pi (since 1.7.0) writes this block to stderr when no model or provider is
+// set up; the check runs without provider keys, so it is expected there.
+const NO_MODEL_HEADER =
+  "Warning: No models available. Use /login to log into a provider via OAuth or API key. See:";
+const NO_MODEL_PROVIDERS_PATH =
+  "/home/user/.pi/agent/install/releases/1.7.0/node_modules/@earendil-works/pi-coding-agent/docs/providers.md";
+const NO_MODEL_MODELS_PATH =
+  "/home/user/.pi/agent/install/releases/1.7.0/node_modules/@earendil-works/pi-coding-agent/docs/models.md";
+const NO_MODEL_WARNING = `${NO_MODEL_HEADER}\n  ${NO_MODEL_PROVIDERS_PATH}\n  ${NO_MODEL_MODELS_PATH}\n`;
+const NO_MODEL_INFO_PREFIX = "Pi has no model set up (expected; the check runs without provider keys): ";
+const NO_MODEL_INFO = `${NO_MODEL_INFO_PREFIX}${NO_MODEL_HEADER}`;
+const EXTENSION_ERROR = 'Error: Failed to load extension "/proj/.pi/extensions/broken.ts": ParseError: Unexpected token';
+
+function noModelInfo(result) {
+  return result.info.filter((i) => i.startsWith(NO_MODEL_INFO_PREFIX));
+}
+
+test("no-model warning alone passes and is shown as info with the full header line", () => {
+  const result = run(`${response(fullCommands())}\n${MCP_CONNECTION_FAILED}\n`, { stderr: NO_MODEL_WARNING });
+  assert.deepEqual(result.problems, []);
+  assert.deepEqual(noModelInfo(result), [NO_MODEL_INFO]);
+  assert.ok(!result.info.some((i) => i.includes("providers.md") || i.includes("models.md")));
+  assert.equal(result.stderr, NO_MODEL_WARNING);
+  const report = formatReport({ piVersion: "1.7.0", label: "local" }, result);
+  assert.match(report, /PASS/);
+  assert.ok(report.includes(`info: ${NO_MODEL_INFO}`));
+  assert.ok(report.includes(`Pi stderr:\n${NO_MODEL_HEADER}`));
+  assert.ok(report.includes(NO_MODEL_PROVIDERS_PATH));
+  assert.ok(report.includes(NO_MODEL_MODELS_PATH));
+});
+
+test("no-model warning plus other stderr text fails naming only the other text", () => {
+  const result = run(response(fullCommands()), { stderr: `${NO_MODEL_WARNING}${EXTENSION_ERROR}\n` });
+  assert.deepEqual(result.problems, [`Pi wrote to stderr: ${EXTENSION_ERROR}`]);
+  assert.deepEqual(noModelInfo(result), [NO_MODEL_INFO]);
+});
+
+test("no-model warning after other stderr text: other text fails, warning is info", () => {
+  const result = run(response(fullCommands()), { stderr: `${EXTENSION_ERROR}\n${NO_MODEL_WARNING}` });
+  assert.deepEqual(result.problems, [`Pi wrote to stderr: ${EXTENSION_ERROR}`]);
+  assert.deepEqual(noModelInfo(result), [NO_MODEL_INFO]);
+});
+
+test("each no-model warning block gives its own info line", () => {
+  const result = run(response(fullCommands()), { stderr: `${NO_MODEL_WARNING}${NO_MODEL_WARNING}` });
+  assert.deepEqual(result.problems, []);
+  assert.deepEqual(noModelInfo(result), [NO_MODEL_INFO, NO_MODEL_INFO]);
+});
+
+test("a non-indented line right after the no-model block still fails", () => {
+  const result = run(response(fullCommands()), { stderr: `${NO_MODEL_WARNING}something else\n` });
+  assert.deepEqual(result.problems, ["Pi wrote to stderr: something else"]);
+  assert.deepEqual(noModelInfo(result), [NO_MODEL_INFO]);
+});
+
+test("an empty line ends the no-model block; an indented line after it fails", () => {
+  const result = run(response(fullCommands()), { stderr: `${NO_MODEL_HEADER}\n\n  indented after a gap\n` });
+  assert.deepEqual(result.problems, ["Pi wrote to stderr: indented after a gap"]);
+  assert.deepEqual(noModelInfo(result), [NO_MODEL_INFO]);
+});
+
+test("no-model warning with CRLF line ends passes; the info line has no carriage return", () => {
+  const stderr = `${NO_MODEL_HEADER}\r\n  ${NO_MODEL_PROVIDERS_PATH}\r\n  ${NO_MODEL_MODELS_PATH}\r\n`;
+  const result = run(response(fullCommands()), { stderr });
+  assert.deepEqual(result.problems, []);
+  assert.deepEqual(noModelInfo(result), [NO_MODEL_INFO]);
+});
+
+test("a reworded no-model header fails with 'Pi wrote to stderr:'", () => {
+  const stderr = `Warning: No model configured.\n  ${NO_MODEL_PROVIDERS_PATH}\n`;
+  const result = run(response(fullCommands()), { stderr });
+  assert.equal(result.problems.length, 1);
+  assert.match(result.problems[0], /^Pi wrote to stderr: Warning: No model configured\./);
+  assert.deepEqual(noModelInfo(result), []);
 });
 
 test("MCP config: line in the notify event fails", () => {

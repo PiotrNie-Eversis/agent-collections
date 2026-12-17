@@ -28,7 +28,11 @@
  *   5. Compare a snapshot of the real ~/.pi/agent taken before and after the run
  *      (sessions/ and install/ excluded): any change fails the check.
  *
- * Fails (exit 1) when Pi exits non-zero or times out, writes to stderr, drops a
+ * Fails (exit 1) when Pi exits non-zero or times out, writes to stderr (Pi's
+ * "Warning: No models available." block, with the indented lines directly
+ * after it, is shown as `info: Pi has no model set up …` instead, because the
+ * check runs without a model or provider keys; any other stderr text still
+ * fails), drops a
  * generated prompt or skill, reports an MCP `config:` error, the MCP loader
  * reports errors, or the real ~/.pi/agent changed. All problems are printed
  * before exit. Exit 2: usage error, `pi` not on PATH, installer failure.
@@ -263,6 +267,32 @@ export function diffSnapshots(before, after) {
   return changes;
 }
 
+/**
+ * Split Pi's "no models" warning blocks out of stderr. A block is a line that
+ * starts with `Warning: No models available.` plus the non-empty lines directly
+ * after it that start with a space or tab (Pi's indented doc paths). Returns
+ * each block's header line (trailing `\r` dropped, never shortened) and the
+ * remaining lines, joined with `\n` in their original order.
+ */
+function splitNoModelWarning(stderr) {
+  const headers = [];
+  const rest = [];
+  const lines = stderr.split("\n");
+  let i = 0;
+  while (i < lines.length) {
+    const line = lines[i].replace(/\r$/, "");
+    if (line.startsWith("Warning: No models available.")) {
+      headers.push(line);
+      i++;
+      while (i < lines.length && /^[ \t]/.test(lines[i]) && lines[i].trim() !== "") i++;
+      continue;
+    }
+    rest.push(lines[i]);
+    i++;
+  }
+  return { headers, rest: rest.join("\n") };
+}
+
 function firstLines(text, max) {
   const lines = text.trim().split("\n");
   const head = lines.slice(0, max).join("\n");
@@ -272,6 +302,9 @@ function firstLines(text, max) {
 /**
  * Turn one run's raw results into problems (fail), info and warnings.
  * Also returns the stderr text and the prompt / skill counts for the report.
+ * Pi's "Warning: No models available." stderr block is expected (the check
+ * runs without provider keys) and becomes an info line, not a problem; the
+ * returned stderr stays unfiltered.
  */
 export function evaluate({ exitCode, stderr, timedOut, rpc, expected, mcpLoaderErrors, homeChanged }) {
   const problems = [];
@@ -291,8 +324,12 @@ export function evaluate({ exitCode, stderr, timedOut, rpc, expected, mcpLoaderE
   if (rpc.commands === null && !timedOut) {
     problems.push("Pi sent no successful get_commands response");
   }
-  if (stderr.trim() !== "") {
-    problems.push(`Pi wrote to stderr: ${firstLines(stderr, 5)}`);
+  const { headers: noModelHeaders, rest: otherStderr } = splitNoModelWarning(stderr);
+  for (const header of noModelHeaders) {
+    info.push(`Pi has no model set up (expected; the check runs without provider keys): ${header}`);
+  }
+  if (otherStderr.trim() !== "") {
+    problems.push(`Pi wrote to stderr: ${firstLines(otherStderr, 5)}`);
   }
 
   const matched = new Set();

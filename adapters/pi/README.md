@@ -236,7 +236,7 @@ A new Pi release can stop loading part of the `.pi/` tree without an error you w
 2. Starts `pi --mode rpc` in that project and asks for its command list (`get_commands`).
 3. Runs Pi's own MCP config loader on `.pi/mcp.json`.
 
-It fails (exit 1) when Pi exits non-zero or times out, writes to stderr (an extension that does not load), is missing a generated prompt or skill, reports an MCP `config:` error, or its MCP loader reports errors. Every problem is printed and named, for example the prompt Pi dropped. The report always starts with `Pi <version> (<label>)` and the prompt / skill counts. Exit 2 means a usage error, no `pi` on PATH, or an installer failure. A failed MCP server connection is printed as `info:` only.
+It fails (exit 1) when Pi exits non-zero or times out, writes to stderr (an extension that does not load), is missing a generated prompt or skill, reports an MCP `config:` error, or its MCP loader reports errors. Every problem is printed and named, for example the prompt Pi dropped. The report always starts with `Pi <version> (<label>)` and the prompt / skill counts. Exit 2 means a usage error, no `pi` on PATH, or an installer failure. A failed MCP server connection is printed as `info:` only. Pi's "Warning: No models available." block on stderr (with the indented lines after it) is expected, because the check runs without a model or provider keys, so it is printed as `info:`, not as a problem; any other stderr text still fails the check.
 
 ```bash
 npm run pi:load-check
