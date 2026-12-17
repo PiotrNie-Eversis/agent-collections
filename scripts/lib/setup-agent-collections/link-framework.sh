@@ -3,11 +3,34 @@
 
 readonly STACK_RULE_BASENAME="eversis-project-stack.mdc"
 
+# Links one skills mirror entry: <dst> points at the framework folder <src>.
+# Contract: returns 0 and prints nothing on success; returns non-zero and
+# prints the cause on stderr on failure, so _link_agent_skills can copy the
+# entry instead and name the cause in its one warning per mirror.
+# On Windows (Git Bash) the link is a directory junction, created by the Node
+# helper make-junction.mjs with both paths converted by `cygpath -m` (C:/...
+# form, which Node accepts and MSYS does not rewrite). The cmd.exe junction
+# command is not used: MSYS argument conversion rewrites its `/J` switch and
+# the paths, cmd.exe parses `&` and `(` in paths, and its errors are
+# localized in the OEM code page. A junction stores an absolute target
+# (moving the framework breaks it until the next --sync) and needs a local
+# NTFS volume. On macOS / Linux the link is a
+# relative symlink (ln -sfn), absolute when relative-path.mjs cannot help;
+# the cause on failure is ln's own stderr.
 _make_symlink() {
   local src="$1" dst="$2"
   if [[ "$OS_TYPE" == "windows" ]]; then
-    cmd //c "mklink /J \"${dst}\" \"${src}\"" 2>/dev/null && return 0
-    return 1
+    if ! command -v cygpath >/dev/null 2>&1; then
+      echo "cygpath not found: directory junctions need cygpath to pass Windows paths to Node" >&2
+      return 1
+    fi
+    local junction_script="${LIB_DIR:-}/make-junction.mjs"
+    if [[ -z "${LIB_DIR:-}" ]] || [[ ! -f "$junction_script" ]]; then
+      echo "junction helper not found: ${junction_script}" >&2
+      return 1
+    fi
+    node "$junction_script" "$(cygpath -m "$src")" "$(cygpath -m "$dst")"
+    return $?
   fi
   local rel=""
   local rel_script="${LIB_DIR}/relative-path.mjs"
@@ -296,6 +319,7 @@ _link_agent_skills() {
 
   local src name dst count=0 fallbacks=0
   local keep_names=""
+  local link_error="" first_link_error=""
   for src in "$skills_src_root"/eversis-*; do
     [[ -d "$src" ]] || continue
     name="$(basename "$src")"
@@ -309,9 +333,17 @@ _link_agent_skills() {
       # A link can fail where the recorded mode says symlink (for example a
       # Windows junction refused by policy). Copy that one entry instead of
       # stopping half-way with the entry already removed above; the rest of
-      # the mirror keeps the requested mode.
-      if ! _make_symlink "$src" "$dst"; then
-        log_warn "Link failed for ${name} — copied instead"
+      # the mirror keeps the requested mode. Every entry is still tried (one
+      # failure does not mean the next one fails), but the failures are
+      # reported in one warning per mirror after the loop, with the count and
+      # the first cause, instead of one line per entry that hides the cause.
+      # The capture sits inside the if, so set -e does not stop the run.
+      link_error=""
+      if ! link_error="$(_make_symlink "$src" "$dst" 2>&1)"; then
+        if [[ -z "$first_link_error" ]]; then
+          first_link_error="$(printf '%s\n' "$link_error" | head -n 1 | tr -d '\r')"
+          [[ -n "$first_link_error" ]] || first_link_error="no error message"
+        fi
         _remove_mirror_entry "$dst" || return 1
         cp -R "$src" "$dst" || return 1
         fallbacks=$((fallbacks + 1))
@@ -328,6 +360,7 @@ _link_agent_skills() {
     count=$((count + 1))
   done
   if [[ "$fallbacks" -gt 0 ]]; then
+    log_warn "Could not link ${fallbacks} of ${count} skill package(s) into ${dst_rel}/ — copied instead (first error: ${first_link_error})"
     log_ok "Linked ${count} skill package(s) into ${dst_rel}/ (mode: ${mode}; ${fallbacks} copied after a failed link)."
   else
     log_ok "Linked ${count} skill package(s) into ${dst_rel}/ (mode: ${mode})."
