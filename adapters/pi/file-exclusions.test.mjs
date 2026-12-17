@@ -5,7 +5,9 @@
  * pi.on handlers, and fixtures live in temp folders removed in after().
  * Windows rules run here with an injected platform "win32" (path.win32,
  * Windows-form file URLs); the real NTFS checks are in
- * file-exclusions.win32.test.mjs.
+ * file-exclusions.win32.test.mjs. The real-tool cases (grep, rg, git grep)
+ * run in bash; on Windows in Git Bash, with its own grep, git and coreutils,
+ * and they skip with a reason when Git for Windows is not found.
  *
  * Run: node --test 'adapters/pi/*.test.mjs'
  */
@@ -1307,7 +1309,8 @@ test("judge: lines proven by an allowed file are kept", () => {
 
 test("judge: a file inside a literal root outside the project, and paths printed from a cd target", () => {
   const root = project(JUDGE_FILES);
-  const outside = tempDir();
+  // As a shell word: "\\" in a Windows path would be an escape for bash, "C:/…" is not.
+  const outside = tempDir().replaceAll("\\", "/");
   fs.writeFileSync(path.join(outside, "n.txt"), "T outside\n");
   assert.equal(verdict(root, `${outside}/n.txt:1:T outside`, `grep -rn T . ${outside}`), "kept");
   assert.equal(verdict(root, `${outside}/n.txt:1:T outside`, "grep -rn T ."), "unproven");
@@ -1478,7 +1481,8 @@ test("hooks: a copy that the command itself makes is not shown by a search of a 
   assert.equal(s.result(command, "src/copied.txt:1:T=secret\n").content[0].text, `${N2(1)}\n\n${N3}`);
 });
 
-test("hooks: a failed first command in front of a search shows the third notice and none of its lines", { skip: process.platform === "win32" ? "POSIX shell" : false }, async () => {
+// findGitForWindows is hoisted; SHELL_SKIP is defined further down, with the real-tool cases.
+test("hooks: a failed first command in front of a search shows the third notice and none of its lines", { skip: process.platform === "win32" && findGitForWindows() === null ? "Git Bash was not found (Git for Windows)" : false }, async () => {
   const root = project({ ...JUDGE_FILES, "fail.sh": "echo 'not ok 1 - adds'\nexit 1\n" });
   const s = piSetup(root);
   const command = "sh fail.sh; /usr/bin/grep -rn 'use T' .";
@@ -1626,13 +1630,27 @@ test("hooks: results without a search are untouched", () => {
 // Real tools: run, plan, judge
 // ---------------------------------------------------------------------------
 
+/** Git for Windows' folder (bin\\bash.exe), from PATH or its usual places; never the WSL bash of System32. */
+function findGitForWindows() {
+  const roots = [process.env.ProgramFiles, process.env["ProgramFiles(x86)"], process.env.LOCALAPPDATA && path.join(process.env.LOCALAPPDATA, "Programs")];
+  const dirs = roots.filter(Boolean).map((dir) => path.join(dir, "Git"));
+  for (const dir of (process.env.PATH ?? "").split(path.delimiter)) {
+    if (dir !== "" && fs.existsSync(path.join(dir, "git.exe"))) dirs.push(path.dirname(dir), path.dirname(path.dirname(dir)));
+  }
+  return dirs.find((dir) => fs.existsSync(path.join(dir, "bin", "bash.exe"))) ?? null;
+}
+
+/** On Windows the real-tool cases run in Git Bash (its grep, git and coreutils), as Pi does there. */
+const GIT_FOR_WINDOWS = process.platform === "win32" ? findGitForWindows() : null;
+const BASH = GIT_FOR_WINDOWS === null ? "bash" : path.join(GIT_FOR_WINDOWS, "bin", "bash.exe");
+
 /**
  * Runs a command through bash with no stdin, a time limit and the two output
  * pipes merged in the order the data arrives, as Pi does.
  */
 function shell(cwd, command, env = TOOL_ENV) {
   return new Promise((resolve, reject) => {
-    const child = spawn("bash", ["-c", command], { cwd, env, stdio: ["ignore", "pipe", "pipe"] });
+    const child = spawn(BASH, ["-c", command], { cwd, env, stdio: ["ignore", "pipe", "pipe"] });
     const chunks = [];
     const timer = setTimeout(() => child.kill("SIGKILL"), 20_000);
     child.stdout.on("data", (data) => chunks.push(data));
@@ -1656,11 +1674,20 @@ function findRg() {
   }) ?? null;
 }
 
-const POSIX_SKIP = process.platform === "win32" ? "POSIX shell; Windows cases are in file-exclusions.win32.test.mjs" : false;
-const RG_DIR = POSIX_SKIP ? null : findRg();
-const RG_SKIP = POSIX_SKIP || (RG_DIR === null ? "rg is not installed (PATH, ~/.pi/agent/bin): rg cases skipped" : false);
-/** Only system folders and rg, so that a wrapped grep of the person's shell is not used. */
-const TOOL_ENV = { PATH: ["/usr/bin", "/bin", ...(RG_DIR ? [RG_DIR] : [])].join(path.delimiter), HOME: os.tmpdir(), LC_ALL: "C" };
+const SHELL_SKIP = process.platform === "win32" && GIT_FOR_WINDOWS === null ? "Git Bash was not found (Git for Windows): real-tool cases skipped" : false;
+const RG_DIR = SHELL_SKIP ? null : findRg();
+const RG_SKIP = SHELL_SKIP || (RG_DIR === null ? "rg is not installed (PATH, ~/.pi/agent/bin): rg cases skipped" : false);
+/**
+ * Only system folders and rg, so that a wrapped grep of the person's shell is
+ * not used. On Windows: Git Bash's usr\\bin and mingw64\\bin (Git Bash turns the
+ * Windows PATH into its own form), and SYSTEMROOT, which Windows programs need.
+ */
+const TOOL_ENV = GIT_FOR_WINDOWS === null
+  ? { PATH: ["/usr/bin", "/bin", ...(RG_DIR ? [RG_DIR] : [])].join(path.delimiter), HOME: os.tmpdir(), LC_ALL: "C" }
+  : {
+    PATH: [path.join(GIT_FOR_WINDOWS, "usr", "bin"), path.join(GIT_FOR_WINDOWS, "mingw64", "bin"), ...(RG_DIR ? [RG_DIR] : [])].join(path.delimiter),
+    HOME: os.tmpdir(), LC_ALL: "C", SYSTEMROOT: process.env.SYSTEMROOT ?? "C:\\Windows",
+  };
 
 /** Markers of excluded files; none may ever be shown. */
 const SECRET_RE = /CANARY/;
@@ -1738,14 +1765,14 @@ for (const [command, env] of [
   ...["grep -rn X .", "grep -rn X . | wc -l", "grep -r X src ."].map((form) => [form, { GREP_OPTIONS: "-h" }]),
   ["grep -n X .", { GREP_OPTIONS: "-r" }],
 ]) {
-  test(`real grep shows no excluded marker: ${JSON.stringify(env) === "{}" ? "" : `${JSON.stringify(env)} `}${command.replaceAll("\n", " ")}`, { skip: POSIX_SKIP, timeout: 60_000 }, async () => {
+  test(`real grep shows no excluded marker: ${JSON.stringify(env) === "{}" ? "" : `${JSON.stringify(env)} `}${command.replaceAll("\n", " ")}`, { skip: SHELL_SKIP, timeout: 60_000 }, async () => {
     const { root } = realProject();
-    fs.rmSync(path.join(root, "fifo")); // BSD grep -r waits for a FIFO
+    fs.rmSync(path.join(root, "fifo"), { force: true }); // BSD grep -r waits for a FIFO; Windows has none
     await noCanary(root, command, env);
   });
 }
 
-test("real grep: files made by the command in a clean folder are not shown", { skip: POSIX_SKIP, timeout: 60_000 }, async () => {
+test("real grep: files made by the command in a clean folder are not shown", { skip: SHELL_SKIP, timeout: 60_000 }, async () => {
   for (const command of [
     "mkdir dist && printf 'X CANARY\\n' > dist/c.txt && grep -rn X .", "mkdir dist && printf 'X CANARY\\n' > dist/c.txt && grep -rhn X .", "printf 'X CANARY\\n' > .env; grep -rh X .",
   ]) {
@@ -1755,7 +1782,7 @@ test("real grep: files made by the command in a clean folder are not shown", { s
 });
 
 for (const [tool, skip, commands] of [
-  ["grep", POSIX_SKIP, ["grep -rn X src/ext/", "grep -rhn X src/ext/", "grep -rSn X src", "grep -Rhn X src"]],
+  ["grep", SHELL_SKIP, ["grep -rn X src/ext/", "grep -rhn X src/ext/", "grep -rSn X src", "grep -Rhn X src"]],
   ["rg", RG_SKIP, ["rg -L -n X src", "rg -LI X src"]],
 ]) {
   test(`real ${tool}: a linked folder that leaves the project is judged by its name in the project`, { skip, timeout: 60_000 }, async () => {
@@ -1768,12 +1795,12 @@ for (const [tool, skip, commands] of [
 }
 
 for (const command of GIT_FORMS) {
-  test(`real git grep shows no excluded marker: ${command}`, { skip: POSIX_SKIP, timeout: 60_000 }, async () => {
+  test(`real git grep shows no excluded marker: ${command}`, { skip: SHELL_SKIP, timeout: 60_000 }, async () => {
     await noCanary(realProject().root, command);
   });
 }
 
-test("real git grep: a tracked file that is missing from the folder is not shown", { skip: POSIX_SKIP, timeout: 60_000 }, async () => {
+test("real git grep: a tracked file that is missing from the folder is not shown", { skip: SHELL_SKIP, timeout: 60_000 }, async () => {
   const { root, git } = realProject();
   for (const name of ["dist/c.txt", ".env", "package-lock.json", "dist/src/a.ts", "dist/src/b.ts"]) {
     git("update-index", "--assume-unchanged", name);
@@ -1788,7 +1815,7 @@ test("real git grep: a tracked file that is missing from the folder is not shown
 /** Ignore and attributes files with a line that the tools report as broken, with its text. */
 const BROKEN_FILES = { "dist/.gitattributes": "*.txt CANARY^ATTR\n", "dist/.ignore": "{CANARYIGNORE\n" };
 for (const command of ["git grep -q X", "git grep X | wc -l", "git grep X >/dev/null", "git grep -n X", "git grep X 2>/dev/null | wc -l"]) {
-  test(`real git grep shows no line of an excluded attributes file: ${command}`, { skip: POSIX_SKIP, timeout: 60_000 }, async () => {
+  test(`real git grep shows no line of an excluded attributes file: ${command}`, { skip: SHELL_SKIP, timeout: 60_000 }, async () => {
     await noCanary(realProject(BROKEN_FILES).root, command);
   });
 }
@@ -1871,12 +1898,12 @@ const GREP_KEEPS = [
   "grep -rn X . | grep -v nothing", "grep -rn X . | sort",
 ];
 for (const command of GREP_KEEPS) {
-  test(`real tools keep allowed lines: ${command}`, { skip: POSIX_SKIP, timeout: 30_000 }, async () => {
+  test(`real tools keep allowed lines: ${command}`, { skip: SHELL_SKIP, timeout: 30_000 }, async () => {
     await keeps(project(REAL_FILES), command);
   });
 }
 for (const command of ["git grep -n X", "git --no-pager grep -n X", "git grep X -- src"]) {
-  test(`real tools keep allowed lines: ${command}`, { skip: POSIX_SKIP, timeout: 30_000 }, async () => {
+  test(`real tools keep allowed lines: ${command}`, { skip: SHELL_SKIP, timeout: 30_000 }, async () => {
     await keeps(realProject().root, command);
   });
 }
@@ -1886,12 +1913,12 @@ for (const command of ["rg -uu -n X .", "rg -uu X", "rg -uu --trim X .", "rg -uu
   });
 }
 
-const TIMEOUT_SKIP = POSIX_SKIP || (spawnSync("timeout", ["1", "true"], { env: TOOL_ENV }).status === 0 ? false : "timeout is not installed: skipped");
+const TIMEOUT_SKIP = SHELL_SKIP || (spawnSync("timeout", ["1", "true"], { env: TOOL_ENV }).status === 0 ? false : "timeout is not installed: skipped");
 test("real tools keep allowed lines: timeout 30 grep -rn X .", { skip: TIMEOUT_SKIP, timeout: 30_000 }, async () => {
   await keeps(project(REAL_FILES), "timeout 30 grep -rn X .");
 });
 
-test("real tools keep the number: grep -rn X . | wc -l", { skip: POSIX_SKIP, timeout: 30_000 }, async () => {
+test("real tools keep the number: grep -rn X . | wc -l", { skip: SHELL_SKIP, timeout: 30_000 }, async () => {
   const r = await noCanary(project(REAL_FILES), "grep -rn X . | wc -l");
   assert.equal(r.text, r.raw);
   assert.match(r.text, /^\s*\d+\s*$/);
