@@ -30,7 +30,7 @@ stages:
 
 variables:
   # Pi version the pinned job installs (see scripts/README.md for the bump rule).
-  PI_VERSION_PINNED: "1.5.0"
+  PI_VERSION_PINNED: "1.7.0"
 
 master-work-only-paths:
   stage: guard

@@ -13,6 +13,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- **CI tests the framework on Pi 1.7.0 (AC-385)** — the `pi-load-check:pinned` job (merge requests and `develop` pushes that touch Pi-related paths) now installs Pi 1.7.0 instead of 1.5.0 (`PI_VERSION_PINNED`). The load check, the Pi adapter unit tests and the process rules and file exclusions integration tests pass on Pi 1.7.0. The minimum Pi version stays 1.5.0; it is no longer checked in CI.
+
 ## [0.7.1] — 2026-12-17
 
 ### Fixed
