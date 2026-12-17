@@ -25,11 +25,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **CI tests the framework on Pi 1.7.0 (AC-385)** — the `pi-load-check:pinned` job (merge requests and `develop` pushes that touch Pi-related paths) now installs Pi 1.7.0 instead of 1.5.0 (`PI_VERSION_PINNED`). The load check, the Pi adapter unit tests and the process rules and file exclusions integration tests pass on Pi 1.7.0. The minimum Pi version stays 1.5.0; it is no longer checked in CI.
 
-## [0.7.1] — 2026-12-17
-
 ### Fixed
 
 - **Windows: `--link-mode symlink` creates junctions again (AC-380)** — in Git Bash the junction command the installer ran always failed and its error was hidden, so a local install with `--link-mode symlink` copied every skill into `.claude/skills/` and `.cursor/skills/`, printed one `Link failed for <name> — copied instead` warning per skill (100 for Claude Code and Cursor) and created no junction. The installer now creates the directory junctions with Node, and a skill whose link still fails is copied with one warning per mirror that gives the count and the first error (`Could not link <count> of <total> skill package(s) into <mirror>/ — copied instead (first error: <message>)`). On every OS this one warning replaces the warning per skill. Local Windows installs recorded with `linkMode` symlink get junctions on the next `--upgrade --sync`.
+
+## [0.7.1] — 2026-12-17
+
+### Fixed
 
 - **Pi on Windows: a search through `..` behind a link is checked, and judging stops sooner (AC-113)** — in Git Bash, `grep -rn x link/../src` and `cd link && grep -rn x ../src` go up from the target of a link or junction, but the file-exclusion extension read `..` as text on Windows. Such a search could be left unchecked and show lines of an excluded file. On Windows a folder with `..` behind a link or junction now never counts as reaching nothing, so its result is checked line by line. The file lookups for one checked result now also stop after 1.5 seconds; on Windows the old count limit alone took 6–10 seconds. Lines after the limit are hidden and counted, as before.
 - **Pi load check passes when Pi has no model set up (AC-280)** — since Pi 1.7.0, Pi writes a "Warning: No models available. …" block (a header line plus two indented doc paths) to stderr when no model or provider is set up. The load check runs Pi without a model or provider keys, so it always got this block and failed, although every prompt and skill loaded. The check now shows the block as `info: Pi has no model set up (expected; the check runs without provider keys): <header line>` instead of failing. Any other stderr text still fails the check and is named in the problem, also when the warning is present; the raw `Pi stderr:` block in the report stays unfiltered.
