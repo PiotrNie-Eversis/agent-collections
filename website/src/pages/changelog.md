@@ -24,6 +24,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - **CI tests the framework on Pi 1.7.0 (AC-385)** — the `pi-load-check:pinned` job (merge requests and `develop` pushes that touch Pi-related paths) now installs Pi 1.7.0 instead of 1.5.0 (`PI_VERSION_PINNED`). The load check, the Pi adapter unit tests and the process rules and file exclusions integration tests pass on Pi 1.7.0. The minimum Pi version stays 1.5.0; it is no longer checked in CI.
+- **CI runs the Pi search filter tests that need `rg` (AC-386)** — both Pi CI jobs (`pi-load-check:pinned` and `pi-load-check:latest`) now install `rg` (the Debian `ripgrep` package) before the tests and print its version in the job log. The search filter tests of the file exclusions extension that call the real `rg` now run in CI. Before, 65 of them skipped because the job image has no `rg`, and the job stayed green. Three of them still skip, because the job runs as root and root can read every file. The file exclusions integration test now also calls Pi's built-in `grep` tool. Nothing changes for consumer projects.
 
 ### Fixed
 

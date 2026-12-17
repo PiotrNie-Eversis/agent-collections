@@ -17,6 +17,8 @@
 # section does not reach the request, and the file exclusions integration test,
 # which starts Pi with a stub model and fails when an excluded file or
 # a .piignore write gets through.
+# The jobs also install the Debian ripgrep package, so the search filter tests
+# that call the real rg run instead of skipping.
 #   - pi-load-check:pinned runs Pi $PI_VERSION_PINNED on merge requests and on
 #     develop pushes that touch the watched paths.
 #   - pi-load-check:latest runs the latest Pi release in scheduled pipelines
@@ -48,12 +50,17 @@ master-work-only-paths:
 # Shared Pi load check job. PI_VERSION and PI_LABEL come from the jobs below.
 # Pi is installed only here, with --ignore-scripts; the job holds no secrets and
 # the check passes no provider keys to Pi.
+# The job also installs the Debian ripgrep package with apt, so the search
+# filter tests that call the real rg run instead of skipping.
 .pi-load-check:
   stage: verify
   image: node:22
   before_script:
     - git config --global --add safe.directory "$CI_PROJECT_DIR"
     - node --version
+    - apt-get update -qq
+    - apt-get install -y -qq --no-install-recommends ripgrep
+    - rg --version
     - npm install -g --ignore-scripts --no-audit --no-fund "@earendil-works/pi-coding-agent@${PI_VERSION}"
     - pi --version
   script:
