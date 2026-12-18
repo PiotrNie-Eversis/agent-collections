@@ -19,7 +19,9 @@
  * candidate lands inside the project root.
  *
  * The search cases run real searches in Git Bash (grep, rg, git grep) and filter
- * their output. Each one skips with a reason when its tool is missing.
+ * their output, also through ".." behind a junction, which Git Bash grep
+ * resolves from the junction's target. Each one skips with a reason when its
+ * tool is missing.
  *
  * The 8.3 and administrative-share checks start cmd.exe from this test file to
  * read the short name; the extension itself never runs a shell.
@@ -49,6 +51,7 @@ const {
   isProtectedPath,
   register,
   planShellSearch,
+  reachesExcluded,
   judgeSearchResult,
 } = await import("./assets/eversis-file-exclusions.ts");
 
@@ -230,6 +233,46 @@ for (const { name, tool, command } of SEARCH_CASES) {
     assert.ok(shown.includes("ALLOWEDA") && shown.includes("ALLOWEDEXAMPLE"), shown);
   });
 }
+
+/** A project with an excluded .env that only "<junction>/../src" reaches; the project's own src/ holds none. */
+function junctionProject() {
+  const root = project({ "src/a.ts": "use X ALLOWEDA\n", "x/deep/in/b.ts": "x\n", "x/deep/src/.env": "X=SECRETENV\n" });
+  fs.symlinkSync(path.join(root, "x", "deep", "in"), path.join(root, "link"), "junction");
+  return root;
+}
+
+const gitBashPath = (abs) => `/${abs[0].toLowerCase()}${abs.slice(2).replaceAll("\\", "/")}`;
+/** physical: Git Bash grep goes up from the junction's target; a C:/ path is resolved as text. */
+const UP_THROUGH_LINK = [
+  { physical: true, command: () => "grep -rn X link/../src" },
+  { physical: true, command: () => "cd link && grep -rn X ../src" },
+  { physical: true, command: (root) => `grep -rn X ${gitBashPath(root)}/link/../src` },
+  { physical: false, command: (root) => `grep -rn X ${root.replaceAll("\\", "/")}/link/../src` },
+];
+
+test("search: '..' behind a junction is not a known root; '..' without a link still is", { skip }, () => {
+  const root = junctionProject();
+  for (const { command } of UP_THROUGH_LINK) {
+    const text = command(root);
+    assert.equal(planShellSearch(text, loadRules(root), config(root), root).kind, "judge", text);
+  }
+  assert.equal(planShellSearch("cd src && grep -rn X ../src", loadRules(root), config(root), root).kind, "raw");
+});
+
+test("search: Git Bash grep goes up from a junction's target, and its excluded line is hidden", { skip: searchSkip("grep") }, () => {
+  const root = junctionProject();
+  for (const { physical, command } of UP_THROUGH_LINK) {
+    const text = command(root);
+    const plan = planShellSearch(text, loadRules(root), config(root), root);
+    const run = runBash(root, text);
+    const output = `${run.stdout}${run.stderr}`;
+    if (physical) assert.ok(output.includes("SECRETENV"), `${text}: grep reads x/deep/src/.env: ${output}`);
+    // As the tool_result hook does: a raw plan whose roots still reach nothing excluded shows the output as it is.
+    const judgedPlan = plan.kind === "raw" && !reachesExcluded(loadRules(root), config(root), plan.recheck) ? null : { ...plan, kind: "judge" };
+    const shown = judgedPlan === null ? output : judgeSearchResult({ toolName: "bash", content: [{ type: "text", text: output }] }, judgedPlan, loadRules(root), config(root), Date.now()).content[0].text;
+    assert.ok(!shown.includes("SECRET"), `${text}: ${shown}`);
+  }
+});
 
 test("search: a drive letter is never a path end", { skip }, () => {
   const root = project({ "src/a.ts": "use X\n", C: "use X\n" });

@@ -7,7 +7,9 @@
 #      and CRLF line endings, a manifest with the raw (pre-normalisation) hash
 #      still matches, binary files are hashed raw, LF hashes are unchanged.
 #   2. link-framework.sh functions against a fake framework home: vendored
-#      mirrors are copies, local mirrors follow the link mode, migration from
+#      mirrors are copies, local mirrors follow the link mode (including
+#      Windows junctions, also on a repeated run), a failed link is copied
+#      with one warning per mirror naming the first error, migration from
 #      symlinks, backups, manifests, the typed-symlink warning, and manifests
 #      that do not change with the line endings of the checkout.
 #   3. One full installer cycle: a vendored copy install with
@@ -229,28 +231,90 @@ else
   _fail "vendored submodule install: mirrors are folders with both manifests"
 fi
 
-# (c) local install keeps symlinks and drops a leftover manifest.
-if [[ "$OS_TYPE" != "windows" ]]; then
-  _new_framework c
-  _new_target c
-  VENDOR_MODE=""
-  mkdir -p "${TARGET_DIR}/.agent-collections"
-  echo '{"version":1,"skills":{}}' > "${TARGET_DIR}/.agent-collections/claude-skills-mirror.json"
-  echo '{"version":1,"skills":{}}' > "${TARGET_DIR}/.agent-collections/cursor-skills-mirror.json"
-  _mirror_editors "${WORK}/c.log"
-  if _all_links .claude/skills && _all_links .cursor/skills; then
-    _pass "local install: mirrors still follow link mode symlink"
-  else
-    _fail "local install: mirrors still follow link mode symlink"
-  fi
-  if [[ ! -e "${TARGET_DIR}/.agent-collections/claude-skills-mirror.json" ]] \
-    && [[ ! -e "${TARGET_DIR}/.agent-collections/cursor-skills-mirror.json" ]]; then
-    _pass "local install: no mirror manifest, a leftover one is removed"
-  else
-    _fail "local install: no mirror manifest, a leftover one is removed"
-  fi
+# (c) local install keeps symlinks and drops a leftover manifest. On Windows
+# the links are directory junctions, which Git Bash reports as symlinks.
+_new_framework c
+_new_target c
+VENDOR_MODE=""
+EFFECTIVE_LINK_MODE="symlink"
+mkdir -p "${TARGET_DIR}/.agent-collections"
+echo '{"version":1,"skills":{}}' > "${TARGET_DIR}/.agent-collections/claude-skills-mirror.json"
+echo '{"version":1,"skills":{}}' > "${TARGET_DIR}/.agent-collections/cursor-skills-mirror.json"
+_mirror_editors "${WORK}/c.log"
+if _all_links .claude/skills && _all_links .cursor/skills; then
+  _pass "local install: mirrors still follow link mode symlink"
 else
-  echo "  - local install symlink case skipped on Windows"
+  _fail "local install: mirrors still follow link mode symlink: $(cat "${WORK}/c.log")"
+fi
+if [[ ! -e "${TARGET_DIR}/.agent-collections/claude-skills-mirror.json" ]] \
+  && [[ ! -e "${TARGET_DIR}/.agent-collections/cursor-skills-mirror.json" ]]; then
+  _pass "local install: no mirror manifest, a leftover one is removed"
+else
+  _fail "local install: no mirror manifest, a leftover one is removed"
+fi
+# A second run is the path --upgrade --sync takes: every link is unlinked and
+# made again, and the framework files behind the links must stay.
+_mirror_editors "${WORK}/c2.log"
+if _all_links .claude/skills && _all_links .cursor/skills \
+  && ! grep -qF 'Could not link' "${WORK}/c.log" \
+  && ! grep -qF 'Could not link' "${WORK}/c2.log"; then
+  _pass "local install, repeated run: mirrors are still links with no link failure"
+else
+  _fail "local install, repeated run: mirrors are still links with no link failure: $(cat "${WORK}/c2.log")"
+fi
+_fw_count="$(find "${COLLECTIONS_HOME}/.ai/skills" -name SKILL.md | wc -l | tr -d ' ')"
+if [[ "$_fw_count" == "3" ]] && [[ -f "${COLLECTIONS_HOME}/.ai/skills/eversis-alpha/references/notes.md" ]]; then
+  _pass "local install, repeated run: every framework skill file is still present"
+else
+  _fail "local install, repeated run: every framework skill file is still present (SKILL.md count ${_fw_count})"
+fi
+
+# (k) a link that fails is copied, with one warning per mirror naming the
+# first error. An ln stub fails the macOS / Linux link; a node wrapper fails
+# only the Windows junction helper and runs the real node for everything else.
+_new_framework k
+_new_target k
+VENDOR_MODE=""
+EFFECTIVE_LINK_MODE="symlink"
+_k_real_node="$(command -v node)"
+_k_bin="${WORK}/k-bin"
+mkdir -p "$_k_bin"
+printf '#!/bin/sh\necho "ln: stub failure" >&2\nexit 1\n' > "${_k_bin}/ln"
+{
+  echo '#!/bin/sh'
+  echo 'case "$1" in'
+  echo '  */make-junction.mjs) echo "[make-junction] stub failure" >&2; exit 1 ;;'
+  echo 'esac'
+  echo "exec \"${_k_real_node}\" \"\$@\""
+} > "${_k_bin}/node"
+chmod +x "${_k_bin}/ln" "${_k_bin}/node"
+_k_saved_path="$PATH"
+PATH="${_k_bin}:${PATH}"
+_mirror_editors "${WORK}/k.log"
+PATH="$_k_saved_path"
+if _all_copies .claude/skills && _all_copies .cursor/skills; then
+  _pass "a failed link: every entry of both mirrors is copied"
+else
+  _fail "a failed link: every entry of both mirrors is copied: $(cat "${WORK}/k.log")"
+fi
+if [[ "$(grep -c 'Could not link' "${WORK}/k.log")" == "2" ]] \
+  && [[ "$(grep 'Could not link' "${WORK}/k.log" | grep -c '3 of 3')" == "2" ]] \
+  && grep -qF 'Could not link 3 of 3 skill package(s) into .claude/skills/' "${WORK}/k.log" \
+  && grep -qF 'Could not link 3 of 3 skill package(s) into .cursor/skills/' "${WORK}/k.log"; then
+  _pass "a failed link: one warning per mirror with the count"
+else
+  _fail "a failed link: one warning per mirror with the count: $(cat "${WORK}/k.log")"
+fi
+if [[ "$(grep 'Could not link' "${WORK}/k.log" | grep -c 'first error: .*stub failure')" == "2" ]]; then
+  _pass "a failed link: the warning names the first error"
+else
+  _fail "a failed link: the warning names the first error: $(cat "${WORK}/k.log")"
+fi
+if [[ "$(grep -c 'copied after a failed link' "${WORK}/k.log")" == "2" ]] \
+  && ! grep -qF 'Link failed for' "${WORK}/k.log"; then
+  _pass "a failed link: the summary line keeps the count and there is no warning per entry"
+else
+  _fail "a failed link: the summary line keeps the count and there is no warning per entry: $(cat "${WORK}/k.log")"
 fi
 
 # (d) migration: a symlinked vendored mirror becomes copies, with no backup

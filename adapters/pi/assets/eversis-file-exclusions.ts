@@ -113,8 +113,8 @@
  *   files inside the project or a folder written in the command, checked against
  *   the list before they are opened, at most 5 MB each and 64 MB per result,
  *   never stored or logged. Network, /dev and /proc paths are not looked up. A
- *   file that the command itself wrote proves nothing. Work has fixed limits;
- *   lines beyond them are hidden.
+ *   file that the command itself wrote proves nothing. Work has fixed limits,
+ *   among them 1.5 s of file lookups per result; lines beyond them are hidden.
  * - Rule 2, a result stays raw only when every search in the command is plainly
  *   written and prints nothing, prints only a count, or reaches no excluded file
  *   before and after the run (grep and rg only: git grep also reads the index).
@@ -1467,6 +1467,29 @@ function shellAbs(config: Config, base: string, input: string): string {
   return pathApi(config.platform).resolve(base, config.platform === "win32" ? normalizeWindowsShellPath(input) : input);
 }
 
+/**
+ * win32: true when a folder in front of the last ".." of a path is a link or a
+ * junction, or cannot be checked. Windows (realpathSync.native too) removes
+ * ".." from the text first, but Git Bash tools go up from the link's target,
+ * so such a path names another folder for them.
+ */
+function linkBeforeUp(target: string): boolean {
+  const steps = target.split(/[\\/]+/);
+  const last = steps.lastIndexOf("..");
+  let current = "";
+  for (let i = 0; i < last; i++) {
+    current = i === 0 ? `${steps[0]}\\` : path.win32.join(current, steps[i]);
+    // A drive, "." and ".." name no new folder: the one above ".." was checked.
+    if (i === 0 || steps[i] === "" || steps[i] === "." || steps[i] === "..") continue;
+    try {
+      if (fs.lstatSync(current).isSymbolicLink()) return true;
+    } catch {
+      return true;
+    }
+  }
+  return false;
+}
+
 /** True when abs equals root or lies in it, as text. Pure. */
 function isInside(config: Config, root: string, abs: string): boolean {
   const { platform } = config;
@@ -1566,7 +1589,8 @@ export function planShellSearch(command: string, rules: readonly Rule[], config:
       if (DEVICE_RE.test(abs) || !exists(abs)) return null;
       // Behind a link, ".." is another folder for the tool than for this text.
       const asTool = root.startsWith("/") ? root : `${folder}/${root}`;
-      return config.platform === "win32" || nativeRealpath(asTool) === nativeRealpath(abs) ? abs : null;
+      if (config.platform === "win32") return linkBeforeUp(root.startsWith("/") ? normalizeWindowsShellPath(root) : asTool) ? null : abs;
+      return nativeRealpath(asTool) === nativeRealpath(abs) ? abs : null;
     };
     const recheck: string[] = [];
     const isRaw = (search: ShellSearch): boolean => {
@@ -1595,6 +1619,11 @@ export function planShellSearch(command: string, rules: readonly Rule[], config:
 const LINE_CHARS = 4_096;
 const LINE_CANDIDATES = 64;
 const DISK_CHECKS = 100_000;
+/**
+ * Time for the disk checks of one result. A check costs far more on Windows
+ * (about 30-60 µs) than on Linux or macOS, so the count alone can take seconds.
+ */
+const DISK_CHECK_MS = 1_500;
 const PROOF_FILE_BYTES = 5 * 1024 * 1024;
 const PROOF_TOTAL_BYTES = 64 * 1024 * 1024;
 const PROOF_SEARCH_CHARS = 200_000_000;
@@ -1624,6 +1653,7 @@ class Proofs {
   private verdicts = new Map<string, boolean>();
   private proofs = new Map<string, Proof | null>();
   private disk = DISK_CHECKS;
+  private diskUntil = performance.now() + DISK_CHECK_MS;
   private bytes = PROOF_TOTAL_BYTES;
   private chars = PROOF_SEARCH_CHARS;
   private zones: string[];
@@ -1642,7 +1672,7 @@ class Proofs {
 
   /** What a printed path names, in every base folder. Only project files and literal roots are looked up. */
   look(printed: string): Found[] {
-    // Once the disk budget is spent no line can be proven, so skip the work.
+    // Once the disk budget (count or time) is spent no line can be proven, so skip the work.
     if (this.disk <= 0 || printed === "" || printed.length > LINE_CHARS || /^(?:\/\/|\\)|\0/.test(printed)) return [];
     // ".." may only lead: "x/../a" would show "x" without a check.
     const steps = printed.split(/[\\/]+/);
@@ -1653,7 +1683,10 @@ class Proofs {
     const out: Found[] = [];
     for (const abs of new Set(this.plan.bases.map((base) => shellAbs(this.config, base, printed)))) {
       if (DEVICE_RE.test(abs) || !this.zones.some((zone) => isInside(this.config, zone, abs))) continue;
-      if (this.disk-- <= 0) return [];
+      if (this.disk-- <= 0 || performance.now() > this.diskUntil) {
+        this.disk = 0;
+        return [];
+      }
       let stat: fs.Stats | undefined;
       try {
         stat = fs.statSync(abs, { throwIfNoEntry: false });
@@ -1727,7 +1760,8 @@ class Proofs {
     if (message !== null && (message[1] === undefined || message[1] === message[2])) {
       if (this.plan.words.includes(message[2]) || (allowed(message[2], true) && !excluded)) return "kept";
     }
-    if (allowed(line)) return "kept";
+    // "path:" and "path-" first: their path is looked up once for all its lines,
+    // while the whole line as a name costs a disk check for every line.
     let candidates = 0;
     const separator = /[:-]/g;
     for (let m = separator.exec(line); m !== null && m.index < LINE_CHARS; m = separator.exec(line)) {
@@ -1739,6 +1773,7 @@ class Proofs {
         else if (!file.own && this.stands(file, line.slice(m.index + 1))) return "kept";
       }
     }
+    if (allowed(line)) return "kept";
     return excluded ? "excluded" : "unproven";
   }
 }

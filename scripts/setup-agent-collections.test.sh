@@ -91,6 +91,82 @@ grep -qF 'Cursor skills mirror: Verified' "$LOCAL_DOCTOR_LOG" \
 grep -qF 'Claude hook entry: claude not selected' "$LOCAL_DOCTOR_LOG" \
   || { echo "FAIL: --doctor should skip the Claude hook checks for a Cursor-only install"; cat "$LOCAL_DOCTOR_LOG"; exit 1; }
 
+# (l) local symlink install, upgrade and doctor keep links and the framework
+# files. On Windows the links are directory junctions (Git Bash reports them
+# as symlinks); this scenario sits before (a) so it runs there too. The links
+# point into this repository's .ai/skills, so its SKILL.md count and Git
+# status are compared before and after: unlinking a mirror entry on upgrade
+# and the temp cleanup must never delete through a link.
+_fw_skill_count() { find "${ROOT}/.ai/skills" -name SKILL.md | wc -l | tr -d ' '; }
+LINK_FW_COUNT_BEFORE="$(_fw_skill_count)"
+LINK_FW_STATUS_BEFORE="$(git -C "$ROOT" status --porcelain -- .ai/skills)"
+TARGET_LINK="${TMP}/consumer-local-symlink"
+mkdir -p "$TARGET_LINK"
+(cd "$TARGET_LINK" && git init -q)
+
+# Fails the scenario unless every .ai/skills/eversis-* package is a link with a
+# readable SKILL.md in both mirrors and the log ($2) has no link failure.
+_check_local_skill_links() {
+  local step="$1" log="$2" src name dst_rel entry checked=0
+  grep -qF 'Could not link' "$log" \
+    && { echo "FAIL: (l) ${step}: a skill link failed"; cat "$log"; exit 1; }
+  for src in "${ROOT}/.ai/skills"/eversis-*; do
+    [[ -d "$src" ]] || continue
+    name="$(basename "$src")"
+    for dst_rel in .claude/skills .cursor/skills; do
+      entry="${TARGET_LINK}/${dst_rel}/${name}"
+      [[ -L "$entry" ]] \
+        || { echo "FAIL: (l) ${step}: ${dst_rel}/${name} is not a link"; cat "$log"; exit 1; }
+      [[ -r "${entry}/SKILL.md" ]] \
+        || { echo "FAIL: (l) ${step}: ${dst_rel}/${name}/SKILL.md is not readable through the link"; exit 1; }
+    done
+    checked=$((checked + 1))
+  done
+  [[ "$checked" -gt 0 ]] || { echo "FAIL: (l) ${step}: no skills checked"; exit 1; }
+}
+
+LINK_INSTALL_LOG="${TMP}/consumer-local-symlink-install.log"
+bash "${ROOT}/scripts/setup-agent-collections.sh" \
+  --collections-home "$ROOT" \
+  --target "$TARGET_LINK" \
+  --non-interactive \
+  --agents=claude,cursor \
+  --mcp-servers=eversis-collections \
+  --profile=frontend \
+  --link-mode=symlink \
+  > "$LINK_INSTALL_LOG" 2>&1 \
+  || { echo "FAIL: (l) local install with --link-mode=symlink should exit 0"; cat "$LINK_INSTALL_LOG"; exit 1; }
+_check_local_skill_links "install" "$LINK_INSTALL_LOG"
+
+LINK_UPGRADE_LOG="${TMP}/consumer-local-symlink-upgrade.log"
+bash "${ROOT}/scripts/setup-agent-collections.sh" \
+  --collections-home "$ROOT" \
+  --target "$TARGET_LINK" \
+  --upgrade --sync \
+  --non-interactive \
+  > "$LINK_UPGRADE_LOG" 2>&1 \
+  || { echo "FAIL: (l) --upgrade --sync of a local symlink install should exit 0"; cat "$LINK_UPGRADE_LOG"; exit 1; }
+_check_local_skill_links "upgrade" "$LINK_UPGRADE_LOG"
+
+# The doctor's exit code is not checked here: on Windows a local Claude
+# install fails the Claude hook self-test, because local mode stores the
+# framework home as a POSIX path. That check is not part of the skills
+# mirror, so this step asserts only the two skills-mirror lines and that no
+# skills-mirror line failed (the FAIL tag may carry colour codes).
+LINK_DOCTOR_LOG="${TMP}/consumer-local-symlink-doctor.log"
+bash "${ROOT}/scripts/setup-agent-collections.sh" --doctor --target "$TARGET_LINK" > "$LINK_DOCTOR_LOG" 2>&1 || true
+grep -qF 'Claude skills mirror: Verified' "$LINK_DOCTOR_LOG" \
+  || { echo "FAIL: (l) --doctor did not verify the Claude skills mirror"; cat "$LINK_DOCTOR_LOG"; exit 1; }
+grep -qF 'Cursor skills mirror: Verified' "$LINK_DOCTOR_LOG" \
+  || { echo "FAIL: (l) --doctor did not verify the Cursor skills mirror"; cat "$LINK_DOCTOR_LOG"; exit 1; }
+grep -qE 'FAIL.*skills mirror:' "$LINK_DOCTOR_LOG" \
+  && { echo "FAIL: (l) --doctor reported a failed skills mirror"; cat "$LINK_DOCTOR_LOG"; exit 1; }
+
+[[ "$(_fw_skill_count)" == "$LINK_FW_COUNT_BEFORE" ]] \
+  || { echo "FAIL: (l) the framework .ai/skills SKILL.md count changed (before ${LINK_FW_COUNT_BEFORE}, after $(_fw_skill_count))"; exit 1; }
+[[ "$(git -C "$ROOT" status --porcelain -- .ai/skills)" == "$LINK_FW_STATUS_BEFORE" ]] \
+  || { echo "FAIL: (l) the Git status of the framework .ai/skills changed"; git -C "$ROOT" status --porcelain -- .ai/skills; exit 1; }
+
 # --agents=claude, vendored (--vendor=copy) — exercises Phases A/B/D of the
 # claude-code-setup plan: .mcp.json (not .cursor/mcp.json), and CLAUDE.md
 # pointing at the vendored .ai/ prefix instead of the dangling bare .ai/...
@@ -1937,6 +2013,22 @@ _write_node_stub() {
   chmod +x "${dir}/node"
 }
 
+# Writes a `node` wrapper into $1 that fails with "stub failure" only for the
+# Windows junction helper (make-junction.mjs) and runs the real node for every
+# other call, so a forced link failure also reaches the Windows branch.
+_write_junction_fail_node() {
+  local dir="$1"
+  mkdir -p "$dir"
+  {
+    echo '#!/bin/sh'
+    echo 'case "$1" in'
+    echo '  */make-junction.mjs) echo "[make-junction] stub failure" >&2; exit 1 ;;'
+    echo 'esac'
+    echo "exec \"${REAL_NODE}\" \"\$@\""
+  } > "${dir}/node"
+  chmod +x "${dir}/node"
+}
+
 # (n1) Node 12 first on PATH → the run stops on the Node check, before any
 # other Node call (no vendor-skew message, no SyntaxError from a later step).
 NODE12_BIN="${TMP}/node12-bin"
@@ -1988,12 +2080,15 @@ grep -qF 'Node 20.11.0 is end-of-life and not tested; use Node 22 or newer' "$NO
 grep -qF 'Done.' "$NODE20_LOG" \
   || { echo "FAIL: (n2) install under Node 20 did not finish"; cat "$NODE20_LOG"; exit 1; }
 
-# (s1) `ln` always fails with --link-mode symlink → every skill is copied
-# instead, with a warning, and the run succeeds.
+# (s1) the link always fails with --link-mode symlink (`ln` on macOS / Linux,
+# the junction helper through the `node` wrapper on Windows) → every skill is
+# copied instead, with one warning for the mirror naming the first error, and
+# the run succeeds.
 LN_FAIL_BIN="${TMP}/ln-fail-bin"
 mkdir -p "$LN_FAIL_BIN"
 printf '#!/bin/sh\necho "ln: stub failure" >&2\nexit 1\n' > "${LN_FAIL_BIN}/ln"
 chmod +x "${LN_FAIL_BIN}/ln"
+_write_junction_fail_node "$LN_FAIL_BIN"
 TARGET_LN_FAIL="${TMP}/consumer-ln-fail"
 mkdir -p "$TARGET_LN_FAIL"
 (cd "$TARGET_LN_FAIL" && git init -q)
@@ -2008,8 +2103,10 @@ PATH="${LN_FAIL_BIN}:${PATH}" bash "${ROOT}/scripts/setup-agent-collections.sh" 
   --link-mode=symlink \
   > "$LN_FAIL_LOG" 2>&1 \
   || { echo "FAIL: (s1) install with failing ln should fall back to copy and succeed"; cat "$LN_FAIL_LOG"; exit 1; }
-grep -qF 'Link failed for eversis-' "$LN_FAIL_LOG" \
-  || { echo "FAIL: (s1) missing the 'Link failed … copied instead' warning"; cat "$LN_FAIL_LOG"; exit 1; }
+[[ "$(grep -c 'Could not link' "$LN_FAIL_LOG" || true)" == "1" ]] \
+  || { echo "FAIL: (s1) expected exactly one 'Could not link … copied instead' warning"; cat "$LN_FAIL_LOG"; exit 1; }
+grep 'Could not link' "$LN_FAIL_LOG" | grep -F '.claude/skills/' | grep -qF 'stub failure' \
+  || { echo "FAIL: (s1) the link warning does not name .claude/skills/ and the first error"; cat "$LN_FAIL_LOG"; exit 1; }
 grep -qF 'copied after a failed link' "$LN_FAIL_LOG" \
   || { echo "FAIL: (s1) final mirror log line does not count the fallbacks"; cat "$LN_FAIL_LOG"; exit 1; }
 _ln_fail_checked=0
@@ -2028,6 +2125,7 @@ done
 LN_CP_FAIL_BIN="${TMP}/ln-cp-fail-bin"
 mkdir -p "$LN_CP_FAIL_BIN"
 cp "${LN_FAIL_BIN}/ln" "${LN_CP_FAIL_BIN}/ln"
+cp "${LN_FAIL_BIN}/node" "${LN_CP_FAIL_BIN}/node"
 REAL_CP="$(command -v cp)"
 {
   echo '#!/bin/sh'

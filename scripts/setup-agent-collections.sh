@@ -21,6 +21,7 @@
 #   --link-mode auto|symlink|copy
 #                             How to materialise generated adapter outputs.
 #                             auto = symlink on Unix, copy on Windows (default).
+#                             symlink on Windows = directory junctions (absolute target, local NTFS volume).
 #   --sync                    Re-run and refresh framework-managed surfaces. When
 #                             .agent-collections/install-selection.json exists it is
 #                             reused per field (same contract as --upgrade).
